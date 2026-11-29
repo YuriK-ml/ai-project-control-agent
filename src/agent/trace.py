@@ -40,6 +40,7 @@ class RunTrace:
     def __init__(
         self, as_of_date: date, schedule_count: int, finding_count: int,
         directory: Path, terminal_output: bool,
+        analysis_request: Optional[str] = None,
     ):
         self.directory = Path(directory)
         self.data = {
@@ -66,6 +67,10 @@ class RunTrace:
                 f"Начат совместный контроль {schedule_count} графиков на {as_of_date.isoformat()}. "
                 f"Получено обязательных отклонений: {finding_count}."
             ),
+            **({
+                "analysis_request_present": True,
+                "analysis_request": safe_text(analysis_request, 300),
+            } if isinstance(analysis_request, str) and analysis_request.strip() else {}),
         )
 
     def record(self, channel: str, step: int, event: str, **details) -> None:

@@ -126,16 +126,35 @@ def main() -> None:
         format_func=schedule_names.__getitem__,
     )
     as_of_date = st.date_input("Дата анализа", value=date.today())
-    use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=False)
-    selection = (tuple(sorted(schedule_keys)), as_of_date, use_rag)
+    analysis_request = st.text_area(
+        "Задача для анализа (необязательно)", value="", max_chars=2000,
+        placeholder=(
+            "Например: проверь отклонения целевых сроков выбранного проекта "
+            "и применимые требования корпоративных регламентов."
+        ),
+    ).strip()
+    manual_column, agent_column = st.columns(2)
+    with manual_column:
+        st.subheader("Ручной анализ")
+        st.caption("Обязательные проверки и единый AI-отчёт с возможностью подготовки писем.")
+        use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=False)
+        run_analysis = st.button("Провести анализ", type="primary", disabled=not schedule_keys)
+    with agent_column:
+        st.subheader("Агентный контроль")
+        st.caption("LLM самостоятельно выбирает инструменты. Максимум 8 обращений к LLM.")
+        terminal_output = st.checkbox("Выводить трассу в терминал", value=True)
+        run_experimental = st.button("Агентный контроль (экспериментальный)", disabled=not schedule_keys)
+
+    selection = (tuple(sorted(schedule_keys)), as_of_date, use_rag, analysis_request)
     saved = st.session_state.get("project_analysis")
     if saved is not None and saved["selection"] != selection:
         st.session_state.pop("project_analysis", None)
         st.session_state.pop("project_letters", None)
-    run_analysis = st.button("Провести анализ", type="primary", disabled=not schedule_keys)
-    terminal_output = st.checkbox("Выводить трассу в терминал", value=True)
-    run_experimental = st.button("Агентный контроль (экспериментальный)", disabled=not schedule_keys)
-    agent_selection = (tuple(sorted(schedule_keys)), as_of_date)
+    if run_analysis:
+        st.session_state["active_mode"] = "manual"
+    elif run_experimental:
+        st.session_state["active_mode"] = "agent"
+    agent_selection = (tuple(sorted(schedule_keys)), as_of_date, analysis_request)
     saved_agent = st.session_state.get("agent_run")
     if saved_agent is not None and saved_agent["selection"] != agent_selection:
         st.session_state.pop("agent_run", None)
@@ -150,7 +169,8 @@ def main() -> None:
                     fixtures, schedule_keys, as_of_date
                 )
                 result = run_agent(
-                    agent_schedules, agent_findings, as_of_date, terminal_output=terminal_output
+                    agent_schedules, agent_findings, as_of_date, terminal_output=terminal_output,
+                    analysis_request=analysis_request
                 )
             st.session_state["agent_run"] = {
                 "selection": agent_selection, "result": result,
@@ -159,7 +179,9 @@ def main() -> None:
             st.error("Не удалось выполнить агентный контроль или сохранить его трассу.")
 
     saved_agent = st.session_state.get("agent_run")
-    if saved_agent is not None:
+    if st.session_state.get("active_mode") == "agent":
+        if saved_agent is None:
+            return
         result = saved_agent["result"]
         st.header("Агентный контроль — экспериментальный")
         st.caption("LLM самостоятельно выбирает обращения к регламентам. Максимум 8 обращений к LLM.")
@@ -176,19 +198,24 @@ def main() -> None:
                     f"фрагментов: {event['fragment_count']}."
                 )
         for event in result["semantic_events"]:
+            if event["event"] == "management_conclusion" and result["final_answer"]:
+                continue
             st.text(f"Шаг {event['step']}. {event['description']}")
+            if event.get("analysis_request"):
+                st.text("Задача: " + event["analysis_request"])
             if event.get("query"):
                 st.text(event["query"])
             if event.get("sources"):
                 st.caption(", ".join(event["sources"]))
         if result["final_answer"]:
-            st.text(result["final_answer"])
+            st.markdown(result["final_answer"])
         if result["status"] == "completed":
             st.success("Агентный запуск завершён.")
         elif result["status"] == "incomplete":
             st.warning("Агентный анализ не завершён. Подробности сохранены в трассе.")
         else:
             st.error("Агентный запуск завершился ошибкой. Подробности сохранены в трассе.")
+        return
 
     if run_analysis:
         st.session_state.pop("project_analysis", None)
@@ -227,6 +254,8 @@ def main() -> None:
                         query += " Незавершённые работы с истёкшим сроком и действия при отклонении сроков."
                     if "STATUS_PROGRESS_MISMATCH" in rules:
                         query += " Согласованность статуса завершения и процента выполнения работ."
+                    if analysis_request:
+                        query += " Задача пользователя: " + analysis_request
                     fragments = search(VectorIndex(project_root / "data/chroma_db"), query, top_k=3)
                     if not fragments or any(
                         not fragment["text"].strip() or not fragment["source"].strip()
@@ -245,7 +274,8 @@ def main() -> None:
                     return
             try:
                 analysis = analyze_project(
-                    schedules, findings, as_of_date, normative_context=normative_context
+                    schedules, findings, as_of_date, normative_context=normative_context,
+                    analysis_request=analysis_request
                 )
             except RuntimeError as error:
                 st.error(str(error))

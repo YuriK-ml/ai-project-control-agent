@@ -157,6 +157,7 @@ class LetterInterfaceTest(unittest.TestCase):
     def setUp(self):
         self.st = MagicMock()
         self.st.session_state = {}
+        self.st.text_area.return_value = ""
         spec = importlib.util.spec_from_file_location(
             "letters_ui_test", Path(__file__).resolve().parents[1] / "streamlit_app.py"
         )

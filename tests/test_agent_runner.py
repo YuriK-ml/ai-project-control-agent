@@ -57,7 +57,7 @@ class AgentRunnerTest(unittest.TestCase):
         }
 
 
-    def invoke(self, outputs, schedules=None, terminal_output=False):
+    def invoke(self, outputs, schedules=None, terminal_output=False, analysis_request=None):
         self.requests = []
         def create(**kwargs):
             self.requests.append(deepcopy(kwargs))
@@ -74,7 +74,32 @@ class AgentRunnerTest(unittest.TestCase):
             return run_agent(
                 self.schedules if schedules is None else schedules, self.findings, self.date,
                 trace_directory=self.directory, terminal_output=terminal_output,
+                analysis_request=analysis_request,
             )
+
+    def test_user_focus_is_passed_in_context_and_safely_recorded_without_changing_loop(self):
+        self.invoke(iter([response()]))
+        baseline = deepcopy(self.requests[0])
+        for request in ("", "Проверь только PRIVATE-PROJECT-1. never-log-this-secret " + "x" * 500):
+            with self.subTest(request=bool(request)):
+                result = self.invoke(iter([response()]), analysis_request=request)
+                options = self.requests[0]
+                self.assertEqual(options["instructions"], baseline["instructions"])
+                self.assertEqual(options["tools"], baseline["tools"])
+                self.assertEqual(options["store"], False)
+                context = json.loads(options["input"][0]["content"])
+                if request:
+                    self.assertEqual(context.pop("analysis_request"), request)
+                self.assertEqual(context, json.loads(baseline["input"][0]["content"]))
+                self.assertEqual(len(context["schedules"]), 3)
+                task = next(e for e in result["semantic_events"] if e["event"] == "task_started")
+                if request:
+                    self.assertTrue(task["analysis_request_present"])
+                    self.assertNotIn("never-log-this-secret", task["analysis_request"])
+                    self.assertLessEqual(len(task["analysis_request"]), 301)
+                    self.assertNotEqual(task["analysis_request"], request)
+                else:
+                    self.assertNotIn("analysis_request", task)
 
     def test_final_without_tools_preserves_full_context_and_one_safe_trace(self):
         with patch("src.agent.runner.build_context", wraps=build_context) as context, patch(
@@ -83,7 +108,7 @@ class AgentRunnerTest(unittest.TestCase):
             "src.agent.letters.generate_letters"
         ) as letters, patch("src.workflows.schedule_actuality.check_schedule_actuality") as check:
             result = self.invoke(iter([response()]))
-        context.assert_called_once_with(self.schedules, self.findings, self.date)
+        context.assert_called_once_with(self.schedules, self.findings, self.date, analysis_request=None)
         for unused in (execute, analyze, letters, check):
             unused.assert_not_called()
         self.assertEqual((result["schedule_count"], result["finding_count"], result["llm_calls"]), (3, 3, 1))
@@ -245,6 +270,7 @@ class AgentRunnerTest(unittest.TestCase):
     def test_streamlit_agent_preserves_manual_results_and_ignores_manual_rag_flag(self):
         st = MagicMock()
         st.session_state = {}
+        st.text_area.return_value = ""
         spec = importlib.util.spec_from_file_location(
             "runner_ui_test", Path(__file__).resolve().parents[1] / "streamlit_app.py"
         )
@@ -274,7 +300,7 @@ class AgentRunnerTest(unittest.TestCase):
                 st.checkbox.side_effect = lambda label, **kwargs: use_rag if label.startswith("Использовать") else False
                 st.session_state.clear()
                 manual = {
-                    "selection": (tuple(sorted(keys)), self.date, use_rag),
+                    "selection": (tuple(sorted(keys)), self.date, use_rag, ""),
                     "schedules": self.schedules, "findings": self.findings, "analysis": analysis,
                 }
                 st.session_state["project_analysis"] = manual
@@ -286,7 +312,7 @@ class AgentRunnerTest(unittest.TestCase):
                 self.assertIs(st.session_state["project_letters"], drafts)
                 self.assertEqual(load.call_count, 3)
                 self.assertEqual(check.call_count, 3)
-                runner.assert_called_once_with(self.schedules, self.findings, self.date, terminal_output=False)
+                runner.assert_called_once_with(self.schedules, self.findings, self.date, terminal_output=False, analysis_request="")
                 agent = st.session_state["agent_run"]
                 self.assertEqual(agent["result"]["finding_count"], 3)
                 for unused in (analyze, letters, retrieve):

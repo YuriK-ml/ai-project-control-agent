@@ -40,8 +40,9 @@ def analyze_project(
     as_of_date: date,
     *,
     normative_context: Optional[str] = None,
+    analysis_request: Optional[str] = None,
 ) -> ProjectAnalysis:
-    context = build_context(schedules, findings, as_of_date)
+    context = build_context(schedules, findings, as_of_date, analysis_request=analysis_request)
     if normative_context is not None:
         if not normative_context.strip():
             raise ValueError("Нормативный контекст пуст. Анализ с RAG невозможен.")

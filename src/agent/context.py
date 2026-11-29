@@ -1,6 +1,6 @@
 import json
 from datetime import date
-from typing import Sequence
+from typing import Optional, Sequence
 
 from src.canonical.model import ProjectSchedule
 from src.workflows.model import ControlFinding
@@ -66,7 +66,13 @@ def build_context(
     schedules: Sequence[ProjectSchedule],
     findings: dict[str, list[ControlFinding]],
     as_of_date: date,
+    *,
+    analysis_request: Optional[str] = None,
 ) -> str:
+    if analysis_request is not None and (
+        not isinstance(analysis_request, str) or len(analysis_request) > 2000
+    ):
+        raise ValueError("Задача для анализа должна быть текстом длиной до 2000 символов.")
     if not schedules:
         raise ValueError("Выберите хотя бы один график.")
     versions = [schedule.version_id for schedule in schedules]
@@ -79,4 +85,6 @@ def build_context(
             for schedule in schedules
         ],
     }
+    if analysis_request and analysis_request.strip():
+        context["analysis_request"] = analysis_request
     return json.dumps(context, ensure_ascii=False, separators=(",", ":"))

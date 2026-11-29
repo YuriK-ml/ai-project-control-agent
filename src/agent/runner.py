@@ -23,6 +23,7 @@ def run_agent(
     *,
     trace_directory: Optional[Path] = None,
     terminal_output: bool = True,
+    analysis_request: Optional[str] = None,
 ) -> dict:
     directory = (
         Path(trace_directory) if trace_directory is not None
@@ -31,12 +32,12 @@ def run_agent(
     trace = RunTrace(
         as_of_date, len(schedules),
         sum(len(findings.get(schedule.version_id, [])) for schedule in schedules),
-        directory, terminal_output,
+        directory, terminal_output, analysis_request=analysis_request,
     )
     status, final_answer = "failed", ""
     step = 0
     try:
-        context = build_context(schedules, findings, as_of_date)
+        context = build_context(schedules, findings, as_of_date, analysis_request=analysis_request)
         prompt = (Path(__file__).parent / "prompts/agent_control.txt").read_text(encoding="utf-8")
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
