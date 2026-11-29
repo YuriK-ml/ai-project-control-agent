@@ -9,6 +9,7 @@ from src.adapters.planr.adapter import SCHEDULE_NAMES, load_project_schedule, lo
 from src.agent.analyzer import SECTION_FIELDS, analyze_project
 from src.agent.model import format_references
 from src.agent.letters import generate_letters
+from src.agent.runner import run_agent
 from src.workflows.schedule_actuality import check_schedule_actuality
 
 
@@ -94,6 +95,15 @@ def render_control_results(schedules, findings) -> None:
         st.info("Контрольные отклонения не выявлены.")
 
 
+def prepare_schedule_data(fixtures: Path, schedule_keys: list[str], as_of_date: date):
+    schedules = [load_project_schedule(fixtures / key) for key in schedule_keys]
+    findings = {
+        schedule.version_id: check_schedule_actuality(schedule.items, as_of_date)
+        for schedule in schedules
+    }
+    return schedules, findings
+
+
 def main() -> None:
     project_root = Path(__file__).resolve().parent
     load_dotenv(project_root / ".env")
@@ -123,19 +133,51 @@ def main() -> None:
         st.session_state.pop("project_analysis", None)
         st.session_state.pop("project_letters", None)
     run_analysis = st.button("Провести анализ", type="primary", disabled=not schedule_keys)
+    run_demo = st.button("Агентный контроль (демо)", disabled=not schedule_keys)
+    agent_selection = (tuple(sorted(schedule_keys)), as_of_date)
+    saved_demo = st.session_state.get("agent_demo")
+    if saved_demo is not None and saved_demo["selection"] != agent_selection:
+        st.session_state.pop("agent_demo", None)
     if not schedule_keys:
         return
+
+    if run_demo:
+        st.session_state.pop("agent_demo", None)
+        try:
+            with st.spinner("Выполняется демонстрационный цикл..."):
+                demo_schedules, demo_findings = prepare_schedule_data(
+                    fixtures, schedule_keys, as_of_date
+                )
+                result = run_agent(demo_schedules, demo_findings, as_of_date)
+            st.session_state["agent_demo"] = {
+                "selection": agent_selection, "result": result,
+            }
+        except Exception:
+            st.error("Не удалось выполнить демо или сохранить его техническую трассу.")
+
+    saved_demo = st.session_state.get("agent_demo")
+    if saved_demo is not None:
+        result = saved_demo["result"]
+        st.header("Агентный контроль — демо")
+        st.caption("Демонстрационный цикл из трёх шагов. Решения моделью не принимаются.")
+        st.caption(f"Идентификатор запуска: {result['run_id']}")
+        st.text(
+            f"Графиков: {result['schedule_count']}. "
+            f"Базовых отклонений: {result['finding_count']}."
+        )
+        for iteration in result["iterations"]:
+            st.text(f"{iteration['iteration']}. {iteration['summary']}")
+        if result["status"] == "completed":
+            st.success("Демонстрационный запуск завершён.")
+        else:
+            st.error("Демонстрационный запуск завершился ошибкой.")
 
     if run_analysis:
         st.session_state.pop("project_analysis", None)
         st.session_state.pop("project_letters", None)
         with st.spinner("Выполняется контроль проекта..."):
             try:
-                schedules = [load_project_schedule(fixtures / key) for key in schedule_keys]
-                findings = {
-                    schedule.version_id: check_schedule_actuality(schedule.items, as_of_date)
-                    for schedule in schedules
-                }
+                schedules, findings = prepare_schedule_data(fixtures, schedule_keys, as_of_date)
             except ValueError as error:
                 st.error(str(error))
                 return
