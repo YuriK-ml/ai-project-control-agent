@@ -65,7 +65,9 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
                 {"step": 0, "event": "task_started", "description": "Начат контроль."},
                 {"step": 1, "event": "management_conclusion", "description": "DUPLICATE REPORT"},
             ],
-            "final_answer": "## AGENT REPORT\n\n- Проверить сроки.", "status": "completed",
+            "management_result": {"projects": [{"version_id": "v1", "name": "Project 1"}],
+                                  "summary": "AGENT REPORT", "issues": []},
+            "final_answer": "AGENT REPORT", "status": "completed",
         }
         self.runner = self.stack.enter_context(patch.object(
             self.ui, "run_agent", return_value=self.agent_result
@@ -114,7 +116,8 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.assertIs(self.st.session_state["project_analysis"], manual)
         self.assertIs(self.st.session_state["project_letters"], drafts)
         self.assertEqual(self.st.session_state["active_mode"], "agent")
-        self.st.markdown.assert_called_once_with(self.agent_result["final_answer"])
+        self.st.markdown.assert_called_once_with(self.agent_result["management_result"]["summary"])
+        self.st.expander.assert_called_once_with("Ход работы агента", expanded=False)
         texts = [c.args[0] for c in self.st.text.call_args_list]
         self.assertNotIn("DUPLICATE REPORT", texts)
         self.assertNotIn("MANUAL REPORT", texts)
@@ -188,4 +191,44 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.assertIs(self.st.session_state["agent_run"], agent)
         self.assertNotIn("project_analysis", self.st.session_state)
         self.runner.assert_called_once()
+        self.retrieve.assert_not_called()
+
+    def test_agent_structured_display_sorts_priorities_and_preserves_all_model_text(self):
+        management = self.agent_result["management_result"]
+        management["projects"] = [{"version_id": s.version_id, "name": s.name} for s in self.schedules]
+        management["issues"] = [{
+            "title": f"Issue {priority}",
+            "references": [{"version_id": "v1", "item_id": "same", "code": "10"},
+                           {"version_id": "v2", "item_id": None, "code": None}],
+            "facts": [f"Fact {priority}"], "management_assessment": f"Assessment {priority}",
+            "priority": priority, "priority_reason": f"Reason {priority}",
+            "uncertainty": f"Uncertainty {priority}", "recommended_action": f"Action {priority}",
+            "normative_sources": [{"source": "Synthetic.docx", "clause": "7"}],
+        } for priority in ("low", "high", "medium")]
+        self.agent_result.update(rag_calls=2, token_usage={"total_tokens": 123})
+        self.agent_result["final_answer"] = "COMPATIBILITY REPORT MUST NOT BE SHOWN"
+        self.agent_result["semantic_events"].append({
+            "step": 1, "event": "issue_identified", "title": "Issue high", "priority": "high",
+            "references": management["issues"][1]["references"], "recommended_action": "Action high",
+        })
+        self.render("Агентный контроль (экспериментальный)")
+        headings = [c.args[0] for c in self.st.subheader.call_args_list if c.args[0].startswith("Issue")]
+        self.assertEqual(headings, ["Issue high", "Issue medium", "Issue low"])
+        texts = [c.args[0] for c in self.st.markdown.call_args_list]
+        self.assertEqual(texts[0], management["summary"])
+        self.assertNotIn(self.agent_result["final_answer"], texts)
+        for issue in management["issues"]:
+            for field in ("management_assessment", "priority_reason", "uncertainty", "recommended_action"):
+                self.assertEqual(texts.count(issue[field]), 1)
+            self.assertEqual(texts.count(issue["facts"][0]), 1)
+        self.assertEqual([i["priority"] for i in management["issues"]], ["low", "high", "medium"])
+        self.st.caption.assert_any_call("Project 1 — работы 10")
+        self.st.caption.assert_any_call("Project 2")
+        self.st.caption.assert_any_call("Synthetic.docx — пункт 7")
+        self.st.expander.assert_called_once_with("Ход работы агента", expanded=False)
+        stats = next(c.args[0] for c in self.st.text.call_args_list if "Обращений к LLM" in c.args[0])
+        self.assertIn("Обращений к RAG: 2", stats)
+        self.assertIn("Токенов: 123", stats)
+        self.analyze.assert_not_called()
+        self.letters.assert_not_called()
         self.retrieve.assert_not_called()

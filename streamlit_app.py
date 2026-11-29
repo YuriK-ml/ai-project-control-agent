@@ -190,31 +190,60 @@ def main() -> None:
             f"Графиков: {result['schedule_count']}. "
             f"Базовых отклонений: {result['finding_count']}. "
             f"Обращений к LLM: {result['llm_calls']}."
+            f" Обращений к RAG: {result.get('rag_calls', 0)}."
+            f" Токенов: {result.get('token_usage', {}).get('total_tokens', 0)}."
         )
-        for event in result["technical_events"]:
-            if event["event"] == "tool_result":
-                st.text(
-                    f"Шаг {event['step']}: {event['tool']} — {event['status']}; "
-                    f"фрагментов: {event['fragment_count']}."
-                )
-        for event in result["semantic_events"]:
-            if event["event"] == "management_conclusion" and result["final_answer"]:
-                continue
-            st.text(f"Шаг {event['step']}. {event['description']}")
-            if event.get("analysis_request"):
-                st.text("Задача: " + event["analysis_request"])
-            if event.get("query"):
-                st.text(event["query"])
-            if event.get("sources"):
-                st.caption(", ".join(event["sources"]))
-        if result["final_answer"]:
-            st.markdown(result["final_answer"])
         if result["status"] == "completed":
             st.success("Агентный запуск завершён.")
         elif result["status"] == "incomplete":
             st.warning("Агентный анализ не завершён. Подробности сохранены в трассе.")
         else:
             st.error("Агентный запуск завершился ошибкой. Подробности сохранены в трассе.")
+        management = result.get("management_result")
+        if management:
+            names = {p["version_id"]: p["name"] for p in management["projects"]}
+            st.caption("Графики: " + "; ".join(names.values()))
+            st.markdown(management["summary"])
+            priorities = {"high": "Высокий", "medium": "Средний", "low": "Низкий"}
+            for issue in sorted(management["issues"], key=lambda issue: list(priorities).index(issue["priority"])):
+                st.subheader(issue["title"])
+                st.text("Приоритет: " + priorities[issue["priority"]])
+                for version, name in names.items():
+                    references = [r for r in issue["references"] if r["version_id"] == version]
+                    if references:
+                        codes = list(dict.fromkeys(r["code"] for r in references if r["code"] is not None))
+                        st.caption(name + (" — работы " + ", ".join(codes) if codes else ""))
+                st.text("Факты")
+                for fact in issue["facts"]:
+                    st.markdown(fact)
+                for label, field in (
+                    ("Управленческая оценка", "management_assessment"),
+                    ("Обоснование приоритета", "priority_reason"),
+                    ("Неопределённость", "uncertainty"),
+                    ("Рекомендуемое действие", "recommended_action"),
+                ):
+                    if issue[field]:
+                        st.text(label)
+                        st.markdown(issue[field])
+                for source in issue["normative_sources"]:
+                    st.caption(source["source"] + (" — пункт " + source["clause"] if source["clause"] else ""))
+        with st.expander("Ход работы агента", expanded=False):
+            for event in result["technical_events"]:
+                st.text(f"Шаг {event['step']}: {event['event']} — {event.get('status', '')}")
+                if event["event"] == "tool_result":
+                    st.caption(f"{event['tool']}; фрагментов: {event['fragment_count']}")
+            for event in result["semantic_events"]:
+                if event["event"] == "management_conclusion":
+                    continue
+                if event["event"] == "issue_identified":
+                    st.text(f"Шаг {event['step']}. {event['title']} — {event['priority']}")
+                else:
+                    st.text(f"Шаг {event['step']}. {event.get('description', event['event'])}")
+                for field in ("analysis_request", "query"):
+                    if event.get(field):
+                        st.text(event[field])
+                if event.get("sources"):
+                    st.caption(", ".join(event["sources"]))
         return
 
     if run_analysis:

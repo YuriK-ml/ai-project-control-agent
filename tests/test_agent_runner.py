@@ -14,6 +14,7 @@ from src.agent.context import build_context
 from openai.types.responses import ResponseFunctionToolCall, ResponseReasoningItem
 from src.agent.model import ProjectAnalysis
 from src.agent.runner import run_agent
+from src.agent.result import RESULT_SCHEMA, render_result
 from src.canonical.model import ProjectSchedule, ScheduleItem
 from src.workflows.schedule_actuality import check_schedule_actuality
 
@@ -24,11 +25,26 @@ def tool_call(call_id="call-1", name="search_regulations", arguments='{"query":"
     )
 
 
-def response(output=None, text="Проверить актуальность сроков.", status="completed"):
+def response(output=None, text=None, status="completed"):
+    if text is None:
+        text = json.dumps({"summary": "Проверить актуальность сроков.", "issues": []}, ensure_ascii=False)
     return SimpleNamespace(
         output=output or [], output_text=text, status=status,
         usage=SimpleNamespace(input_tokens=20, output_tokens=10, total_tokens=30),
     )
+
+
+def issue(version="private-version-1", priority="medium"):
+    return {
+        "title": "Проверка согласованности исполнения",
+        "references": [{"version_id": version, "item_id": "shared-id", "code": "10"}],
+        "facts": ["В исходных данных указаны статус completed и прогресс 50%."],
+        "management_assessment": "Не установлено, отражает ли статус завершение работы. "
+                                 "Нужна сверка регистрации исполнения до управленческого решения.",
+        "priority": priority, "priority_reason": "Достоверность данных требует проверки.",
+        "uncertainty": "Причина расхождения неизвестна.",
+        "recommended_action": "Сверить регистрацию исполнения.", "normative_sources": [],
+    }
 
 
 class AgentRunnerTest(unittest.TestCase):
@@ -77,6 +93,119 @@ class AgentRunnerTest(unittest.TestCase):
                 analysis_request=analysis_request,
             )
 
+    def test_structured_issues_keep_model_text_priorities_scoped_references_and_trace(self):
+        issues = [issue("private-version-1", "low"), issue("private-version-2", "high"),
+                  issue("private-version-3", "medium")]
+        issues[1]["references"].append({"version_id": "private-version-1", "item_id": None, "code": None})
+        payload = {"summary": "Сверить достоверность исполнения выбранных графиков.", "issues": issues}
+        result = self.invoke(iter([response(text=json.dumps(payload, ensure_ascii=False))]))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["management_result"]["issues"], issues)
+        self.assertEqual(result["final_answer"], render_result(result["management_result"]))
+        stored = json.loads(next(self.directory.glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(stored["management_result"], result["management_result"])
+        events = [e for e in result["semantic_events"] if e["event"] == "issue_identified"]
+        self.assertEqual(len(events), 3)
+        for event, expected in zip(events, issues):
+            for key in ("title", "priority", "references", "recommended_action"):
+                self.assertEqual(event[key], expected[key])
+        self.assertEqual(self.requests[0]["text"]["format"]["schema"], RESULT_SCHEMA)
+        self.assertEqual(result["rag_calls"], 0)
+        self.assertEqual(result["token_usage"], {"input_tokens": 20, "output_tokens": 10, "total_tokens": 30})
+
+    def test_invalid_json_schema_references_priorities_and_sources_fail_closed(self):
+        valid = {"summary": "Проверка", "issues": [issue()]}
+        invalid = ["plain text", "{bad-json", '[]', '{"summary":"A","summary":"B","issues":[]}']
+        for field, value in (
+            ("priority", "urgent"), ("priority", 1), ("facts", "not an array"),
+            ("facts", []), ("management_assessment", ""), ("uncertainty", None),
+            ("references", []), ("references", [{"version_id": "unknown", "item_id": None, "code": None}]),
+            ("references", [{"version_id": "private-version-1", "item_id": "unknown", "code": "10"}]),
+            ("references", [{"version_id": "private-version-1", "item_id": "shared-id", "code": None}]),
+            ("references", [{"version_id": "private-version-1", "item_id": None, "code": "10"}]),
+            ("normative_sources", [{"source": "Not-retrieved.docx", "clause": None}]),
+        ):
+            payload = deepcopy(valid)
+            payload["issues"][0][field] = value
+            invalid.append(json.dumps(payload))
+        missing = deepcopy(valid)
+        del missing["issues"][0]["priority_reason"]
+        invalid.extend([json.dumps(missing), json.dumps({**valid, "projects": []})])
+        for text in invalid:
+            with self.subTest(text=text):
+                result = self.invoke(iter([response(text=text)]))
+                self.assertEqual(result["status"], "failed")
+                self.assertIsNone(result["management_result"])
+                self.assertEqual(result["final_answer"], "")
+                self.assertFalse(any(e["event"] == "issue_identified" for e in result["semantic_events"]))
+
+    def test_rag_sources_and_explicit_clause_are_validated_against_this_run(self):
+        payload = {"summary": "Проверить", "issues": [issue()]}
+        for clause, expected in ((None, "completed"), ("7", "completed"), ("8", "failed"), ("2", "failed")):
+            with self.subTest(clause=clause), patch("src.agent.tools.search_regulations", return_value={
+                "status": "completed", "fragments": [{"source": "Synthetic.docx", "text": "Пункт 7. Проверить данные. 2026 год."}],
+            }):
+                payload["issues"][0]["normative_sources"] = [{"source": "Synthetic.docx", "clause": clause}]
+                result = self.invoke(iter([response([tool_call()]), response(text=json.dumps(payload))]))
+                self.assertEqual(result["status"], expected)
+                self.assertEqual(result["rag_calls"], 1)
+                self.assertEqual(result["token_usage"]["total_tokens"], 60)
+                if expected == "completed":
+                    self.assertEqual(result["management_result"]["issues"], payload["issues"])
+        # Evidence from a previous run must not authorize a source in a fresh run.
+        result = self.invoke(iter([response(text=json.dumps(payload))]))
+        self.assertEqual(result["status"], "failed")
+
+    def test_work_reference_cannot_resolve_from_another_schedule(self):
+        schedules = deepcopy(self.schedules)
+        schedules[1].items[0].id = "only-in-second"
+        schedules[1].items[0].code = "20"
+        payload = {"summary": "Проверка", "issues": [issue()]}
+        payload["issues"][0]["references"] = [{
+            "version_id": schedules[0].version_id, "item_id": "only-in-second", "code": "20",
+        }]
+        result = self.invoke(iter([response(text=json.dumps(payload))]), schedules=schedules)
+        self.assertEqual(result["status"], "failed")
+        payload["issues"][0]["references"][0]["version_id"] = schedules[1].version_id
+        result = self.invoke(iter([response(text=json.dumps(payload))]), schedules=schedules)
+        self.assertEqual(result["status"], "completed")
+
+    def test_rag_budget_blocks_extra_calls_in_batch_and_allows_finalization(self):
+        calls = [tool_call(f"rag-{n}") for n in range(5)]
+        with patch("src.agent.tools.search_regulations", return_value={
+            "status": "completed", "fragments": [{"source": "Synthetic.docx", "text": "Evidence"}],
+        }) as search:
+            result = self.invoke(iter([response(calls), response()]))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(search.call_count, 3)
+        self.assertEqual(result["rag_calls"], 3)
+        self.assertEqual(self.requests[1]["tool_choice"], "none")
+        outputs = [i for i in self.requests[1]["input"] if isinstance(i, dict) and i.get("type") == "function_call_output"]
+        self.assertEqual([o["call_id"] for o in outputs], [c.call_id for c in calls])
+        self.assertTrue(all(json.loads(o["output"])["error"]["type"] == "rag_limit_reached" for o in outputs[3:]))
+        self.assertEqual(result["token_usage"], {"input_tokens": 40, "output_tokens": 20, "total_tokens": 60})
+
+    def test_invalid_tool_arguments_do_not_spend_rag_budget_and_failed_search_does(self):
+        with patch("src.agent.tools.search_regulations", return_value={
+            "status": "failed", "fragments": [], "error": {"type": "regulations_unavailable"},
+        }) as search:
+            result = self.invoke(iter([
+                response([tool_call("invalid", arguments="{}"), tool_call("valid")]), response(),
+            ]))
+        search.assert_called_once()
+        self.assertEqual(result["rag_calls"], 1)
+        self.assertEqual(result["status"], "completed")
+
+    def test_no_tools_execute_on_last_request_even_if_model_ignores_tool_choice(self):
+        values = [response([tool_call(f"unknown-{n}", name="unknown")]) for n in range(7)]
+        with patch("src.agent.runner.execute_tool", return_value={"status": "failed", "fragments": []}) as execute:
+            result = self.invoke(iter(values + [response([tool_call("too-late")])]))
+        self.assertEqual(execute.call_count, 7)
+        self.assertEqual(self.requests[-1]["tool_choice"], "none")
+        self.assertEqual(result["status"], "incomplete")
+        self.assertEqual(result["token_usage"]["total_tokens"], 240)
+        self.assertIsNone(result["management_result"])
+
     def test_user_focus_is_passed_in_context_and_safely_recorded_without_changing_loop(self):
         self.invoke(iter([response()]))
         baseline = deepcopy(self.requests[0])
@@ -115,6 +244,10 @@ class AgentRunnerTest(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertEqual(result["mode"], "agent")
         self.assertEqual(result["final_answer"], "Проверить актуальность сроков.")
+        self.assertEqual(result["management_result"]["projects"], [
+            {"version_id": s.version_id, "name": s.name} for s in self.schedules
+        ])
+        self.assertTrue(self.requests[0]["text"]["format"]["strict"])
         self.assertEqual(self.requests[0]["input"], [{
             "role": "user", "content": build_context(self.schedules, self.findings, self.date)
         }])
@@ -130,7 +263,7 @@ class AgentRunnerTest(unittest.TestCase):
         self.assertEqual(paths[0].name, result["run_id"] + ".json")
         raw = paths[0].read_text(encoding="utf-8")
         self.assertEqual(json.loads(raw), result)
-        for private in ("PRIVATE-", "private-version", "shared-id", "never-log-this-secret"):
+        for private in ("PRIVATE-WORK", "shared-id", "never-log-this-secret"):
             self.assertNotIn(private, raw)
         llm_response = next(e for e in result["technical_events"] if e["event"] == "llm_response")
         self.assertEqual(llm_response["usage"]["total_tokens"], 30)
@@ -169,7 +302,7 @@ class AgentRunnerTest(unittest.TestCase):
             with self.subTest(error_type=error_type), patch(
                 "src.agent.tools.search", side_effect=RuntimeError("PRIVATE-ERROR")
             ) as search:
-                result = self.invoke(iter([response([call], text=""), response(text="Нормативные сведения недоступны.")]))
+                result = self.invoke(iter([response([call], text=""), response(text=json.dumps({"summary": "Нормативные сведения недоступны.", "issues": []}))]))
                 self.assertEqual(result["status"], "completed")
                 output = self.requests[1]["input"][-1]
                 self.assertEqual(json.loads(output["output"])["error"]["type"], error_type)

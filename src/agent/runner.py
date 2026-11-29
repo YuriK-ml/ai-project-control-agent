@@ -7,6 +7,7 @@ from typing import Optional, Sequence
 
 from src.agent.analyzer import MODEL
 from src.agent.context import build_context
+from src.agent.result import RESULT_SCHEMA, validate_result
 from src.agent.tools import TOOLS, execute_tool
 from src.agent.trace import RunTrace, safe_text
 from src.canonical.model import ProjectSchedule
@@ -14,6 +15,7 @@ from src.workflows.model import ControlFinding
 
 
 MAX_LLM_CALLS = 8
+MAX_RAG_CALLS = 3
 
 
 def run_agent(
@@ -34,7 +36,7 @@ def run_agent(
         sum(len(findings.get(schedule.version_id, [])) for schedule in schedules),
         directory, terminal_output, analysis_request=analysis_request,
     )
-    status, final_answer = "failed", ""
+    status, management_result = "failed", None
     step = 0
     try:
         context = build_context(schedules, findings, as_of_date, analysis_request=analysis_request)
@@ -47,6 +49,7 @@ def run_agent(
         # Replay all output items, including encrypted reasoning, in RAM only.
         history = [{"role": "user", "content": context}]
         seen_call_ids = set()
+        retrieved_fragments = []
         with OpenAI(api_key=api_key, max_retries=0, timeout=60.0) as client:
             for step in range(1, MAX_LLM_CALLS + 1):
                 trace.data["llm_calls"] = step
@@ -56,6 +59,10 @@ def run_agent(
                     response = client.responses.create(
                         model=MODEL, instructions=prompt, input=list(history),
                         tools=TOOLS, store=False, include=["reasoning.encrypted_content"],
+                        text={"format": {"type": "json_schema", "name": "agent_management_result",
+                                         "strict": True, "schema": RESULT_SCHEMA}},
+                        tool_choice=("none" if step == MAX_LLM_CALLS
+                                     or trace.data["rag_calls"] >= MAX_RAG_CALLS else "auto"),
                     )
                 except Exception as error:
                     trace.record(
@@ -70,6 +77,8 @@ def run_agent(
                     for key in ("input_tokens", "output_tokens", "total_tokens")
                     if isinstance(getattr(usage, key, None), int)
                 }
+                for key, value in tokens.items():
+                    trace.data["token_usage"][key] += value
                 trace.record(
                     "technical", step, "llm_response", status=response.status,
                     usage=tokens, duration_ms=round((perf_counter() - started) * 1000, 2),
@@ -82,12 +91,17 @@ def run_agent(
                 if not calls:
                     if not response.output_text or not response.output_text.strip():
                         raise ValueError("No final answer")
-                    final_answer = response.output_text
+                    management_result = validate_result(response.output_text, schedules, retrieved_fragments)
                     trace.record(
                         "semantic", step, "management_conclusion",
-                        description="Итоговый ответ модели (дословный фрагмент): "
-                        + safe_text(final_answer, 1200),
+                        description=f"Проверен структурированный результат: проблем {len(management_result['issues'])}.",
                     )
+                    for issue in management_result["issues"]:
+                        trace.record(
+                            "semantic", step, "issue_identified", title=issue["title"],
+                            priority=issue["priority"], references=issue["references"],
+                            recommended_action=safe_text(issue["recommended_action"], 300),
+                        )
                     status = "completed"
                     break
                 for call in calls:
@@ -101,8 +115,19 @@ def run_agent(
                     )
                     started = perf_counter()
                     try:
-                        result = execute_tool(call.name, call.arguments)
+                        if step == MAX_LLM_CALLS:
+                            result = {"status": "failed", "fragments": [], "error": {
+                                "type": "call_limit_reached", "message": "Нет запроса для обработки результата инструмента."
+                            }}
+                        elif call.name == "search_regulations" and trace.data["rag_calls"] >= MAX_RAG_CALLS:
+                            result = {"status": "failed", "fragments": [], "error": {
+                                "type": "rag_limit_reached", "message": "Лимит RAG исчерпан. Завершите анализ по имеющимся данным."
+                            }}
+                        else:
+                            result = execute_tool(call.name, call.arguments)
                     except Exception as error:
+                        if call.name == "search_regulations":
+                            trace.data["rag_calls"] += 1
                         result = {
                             "status": "failed", "fragments": [],
                             "error": {
@@ -112,12 +137,16 @@ def run_agent(
                             },
                         }
                     if "query" in result:
+                        if call.name == "search_regulations":
+                            trace.data["rag_calls"] += 1
                         trace.record(
                             "semantic", step, "information_search",
                             description="Запрошен поиск корпоративных требований.",
                             query=safe_text(result["query"], 300),
                         )
                     fragments = result["fragments"]
+                    if result["status"] == "completed":
+                        retrieved_fragments.extend(fragments)
                     sources = list(dict.fromkeys(
                         safe_text(fragment["source"], 200) for fragment in fragments
                     ))
@@ -142,6 +171,10 @@ def run_agent(
                         "type": "function_call_output", "call_id": call.call_id,
                         "output": json.dumps(result, ensure_ascii=False),
                     })
+                if step == MAX_LLM_CALLS:
+                    status = "incomplete"
+                    trace.record("technical", step, "call_limit_reached", status=status)
+                    break
             else:
                 status = "incomplete"
                 trace.record("technical", step, "call_limit_reached", status=status)
@@ -149,4 +182,4 @@ def run_agent(
         trace.record("technical", step, "run_error", status="failed",
                      error_type=type(error).__name__)
         status = "failed"
-    return trace.finish(status, final_answer)
+    return trace.finish(status, management_result)

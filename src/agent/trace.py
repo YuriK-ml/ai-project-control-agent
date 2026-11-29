@@ -7,6 +7,8 @@ from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
+from src.agent.result import render_result
+
 
 def safe_text(value: str, limit: Optional[int] = 400) -> str:
     """Redact credentials before truncating untrusted public output."""
@@ -48,7 +50,9 @@ class RunTrace:
             "analysis_date": as_of_date.isoformat(),
             "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
             "schedule_count": schedule_count, "finding_count": finding_count,
-            "llm_calls": 0, "technical_events": [], "semantic_events": [],
+            "llm_calls": 0, "rag_calls": 0,
+            "token_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+            "management_result": None, "technical_events": [], "semantic_events": [],
             "final_answer": "", "status": "running",
         }
         self.logger = logging.Logger("project_agent_run", level=logging.INFO)
@@ -86,9 +90,10 @@ class RunTrace:
         prefix = "[AGENT]" if step == 0 else f"[STEP {step}]"
         self.logger.info("%s %s %s", prefix, event, json.dumps(preview, ensure_ascii=False))
 
-    def finish(self, status: str, answer: str = "") -> dict:
+    def finish(self, status: str, management_result: Optional[dict] = None) -> dict:
         self.data["status"] = status
-        self.data["final_answer"] = safe_text(answer, None)
+        self.data["management_result"] = _safe_value(management_result)
+        self.data["final_answer"] = render_result(self.data["management_result"]) if management_result else ""
         self.data["finished_at"] = datetime.now(timezone.utc).isoformat()
         step = self.data["llm_calls"]
         self.record("technical", step, "run_finished", status=status)

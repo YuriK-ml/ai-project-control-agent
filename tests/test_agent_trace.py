@@ -23,7 +23,7 @@ class AgentTraceTest(unittest.TestCase):
                                  tool="search_regulations", fragment_count=3)
                     trace.record("semantic", 1, "information_received",
                                  description="Получены три фрагмента.")
-                    result = trace.finish("completed", "Проверить сроки.")
+                    result = trace.finish("completed", {"projects": [], "summary": "Проверить сроки.", "issues": []})
                 self.assertEqual(bool(output.getvalue()), enabled)
                 path = Path(directory) / (result["run_id"] + ".json")
                 stored = json.loads(path.read_text(encoding="utf-8"))
@@ -49,7 +49,7 @@ class AgentTraceTest(unittest.TestCase):
             with redirect_stderr(output):
                 trace = RunTrace(date(2026, 11, 29), 1, 0, Path(directory), True)
                 trace.record("technical", 1, "tool_call", arguments=safe_text(secret))
-                result = trace.finish("completed", "Public conclusion " + secret)
+                result = trace.finish("completed", {"projects": [], "summary": "Public conclusion " + secret, "issues": []})
             raw = next(Path(directory).glob("*.json")).read_text(encoding="utf-8")
             self.assertNotIn(secret, raw)
             self.assertNotIn(secret, output.getvalue())
