@@ -223,7 +223,9 @@ class MultiScheduleTest(unittest.TestCase):
                     self.create.assert_called_once()
                     retrieve.assert_not_called()
                     vector_index.assert_not_called()
-                    self.assertFalse(st.checkbox.call_args.kwargs["value"])
+                    st.checkbox.assert_any_call(
+                        "Использовать RAG (корпоративные регламенты)", value=False
+                    )
                     context = json.loads(self.create.call_args.kwargs["input"])
                     self.assertEqual(len(context["schedules"]), len(selection))
                     self.assertEqual(st.dataframe.call_count, len(selection))

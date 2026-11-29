@@ -133,44 +133,62 @@ def main() -> None:
         st.session_state.pop("project_analysis", None)
         st.session_state.pop("project_letters", None)
     run_analysis = st.button("Провести анализ", type="primary", disabled=not schedule_keys)
-    run_demo = st.button("Агентный контроль (демо)", disabled=not schedule_keys)
+    terminal_output = st.checkbox("Выводить трассу в терминал", value=True)
+    run_experimental = st.button("Агентный контроль (экспериментальный)", disabled=not schedule_keys)
     agent_selection = (tuple(sorted(schedule_keys)), as_of_date)
-    saved_demo = st.session_state.get("agent_demo")
-    if saved_demo is not None and saved_demo["selection"] != agent_selection:
-        st.session_state.pop("agent_demo", None)
+    saved_agent = st.session_state.get("agent_run")
+    if saved_agent is not None and saved_agent["selection"] != agent_selection:
+        st.session_state.pop("agent_run", None)
     if not schedule_keys:
         return
 
-    if run_demo:
-        st.session_state.pop("agent_demo", None)
+    if run_experimental:
+        st.session_state.pop("agent_run", None)
         try:
-            with st.spinner("Выполняется демонстрационный цикл..."):
-                demo_schedules, demo_findings = prepare_schedule_data(
+            with st.spinner("Выполняется экспериментальный агентный контроль..."):
+                agent_schedules, agent_findings = prepare_schedule_data(
                     fixtures, schedule_keys, as_of_date
                 )
-                result = run_agent(demo_schedules, demo_findings, as_of_date)
-            st.session_state["agent_demo"] = {
+                result = run_agent(
+                    agent_schedules, agent_findings, as_of_date, terminal_output=terminal_output
+                )
+            st.session_state["agent_run"] = {
                 "selection": agent_selection, "result": result,
             }
         except Exception:
-            st.error("Не удалось выполнить демо или сохранить его техническую трассу.")
+            st.error("Не удалось выполнить агентный контроль или сохранить его трассу.")
 
-    saved_demo = st.session_state.get("agent_demo")
-    if saved_demo is not None:
-        result = saved_demo["result"]
-        st.header("Агентный контроль — демо")
-        st.caption("Демонстрационный цикл из трёх шагов. Решения моделью не принимаются.")
+    saved_agent = st.session_state.get("agent_run")
+    if saved_agent is not None:
+        result = saved_agent["result"]
+        st.header("Агентный контроль — экспериментальный")
+        st.caption("LLM самостоятельно выбирает обращения к регламентам. Максимум 8 обращений к LLM.")
         st.caption(f"Идентификатор запуска: {result['run_id']}")
         st.text(
             f"Графиков: {result['schedule_count']}. "
-            f"Базовых отклонений: {result['finding_count']}."
+            f"Базовых отклонений: {result['finding_count']}. "
+            f"Обращений к LLM: {result['llm_calls']}."
         )
-        for iteration in result["iterations"]:
-            st.text(f"{iteration['iteration']}. {iteration['summary']}")
+        for event in result["technical_events"]:
+            if event["event"] == "tool_result":
+                st.text(
+                    f"Шаг {event['step']}: {event['tool']} — {event['status']}; "
+                    f"фрагментов: {event['fragment_count']}."
+                )
+        for event in result["semantic_events"]:
+            st.text(f"Шаг {event['step']}. {event['description']}")
+            if event.get("query"):
+                st.text(event["query"])
+            if event.get("sources"):
+                st.caption(", ".join(event["sources"]))
+        if result["final_answer"]:
+            st.text(result["final_answer"])
         if result["status"] == "completed":
-            st.success("Демонстрационный запуск завершён.")
+            st.success("Агентный запуск завершён.")
+        elif result["status"] == "incomplete":
+            st.warning("Агентный анализ не завершён. Подробности сохранены в трассе.")
         else:
-            st.error("Демонстрационный запуск завершился ошибкой.")
+            st.error("Агентный запуск завершился ошибкой. Подробности сохранены в трассе.")
 
     if run_analysis:
         st.session_state.pop("project_analysis", None)
