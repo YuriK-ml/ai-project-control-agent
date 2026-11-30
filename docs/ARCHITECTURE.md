@@ -1,87 +1,119 @@
 # Architecture
 
-## Scope
+## Product boundary
 
-AI Project Control Agent is a local, manually operated Streamlit application. PLAN-R exports are read from disk, normalized in memory, checked in Python and submitted for one joint AI analysis. Optional corporate retrieval supplies regulatory evidence. A separate user action prepares a set of email drafts from the completed analysis.
+**AI Project Control Agent** is the working operational intelligence layer; the envisioned **AI Project Control Platform** adds analysis at program, portfolio and PMO levels. The principle is **"Keep your PMIS. Add AI-powered project control."**
 
-## Components
+The current repository has **one Project Agent implementation**, not a hierarchy of interacting specialized agents. The Streamlit application offers two separate modes:
 
-| Component | Responsibility | Boundary |
-| --- | --- | --- |
-| PLAN-R Adapter | Resolve attribute keys, UTC dates, WBS, typed relations and EPS names | Reads existing JSON fixtures |
-| Canonical Project Model | Represent version ID, display name, items and internal dependencies | In memory |
-| Deterministic Python Validation | Detect overdue incomplete items and status/progress mismatches | Runs separately for each schedule |
-| Multi-Schedule Analysis | Preserve each schedule's hierarchy, dependencies and findings | Shared analysis date and one request |
-| LLM Project Analyzer | Build a management report using schedule data and deterministic findings | Existing OpenAI Responses API |
-| Optional Corporate RAG | Extract DOCX, persist embeddings and retrieve excerpts | Independent of project-domain models |
-| Project Letter Generator | Draft separate letters from saved findings and project-specific report entries | Additional user-triggered Responses API request |
-| Streamlit User Interface | Collect inputs, display results and manage the temporary analysis snapshot | Russian interface, manual actions |
+- **Agent control**: a bounded tool-using Responses API loop for project-control analysis and validated management issues.
+- **Manual analysis**: the retained single-model-request workflow with optional, user-selected RAG and human-triggered draft-letter preparation.
 
-## Data flow
+Both are read-only with respect to PLAN-R and have no communications transport. Source data are local JSON exports. No verified continuous PLAN-R API ingest is present.
+
+## Current data flow
 
 ```mermaid
 flowchart TD
-    J[Local PLAN-R JSON exports] --> A[PLAN-R Adapter]
+    P[Local PLAN-R JSON exports] --> A[PLAN-R adapter]
     A --> C[Canonical schedules in memory]
-    C --> W[Python checks per schedule]
-    C --> L[Joint LLM Project Analyzer]
-    W --> L
-    D[Approved local DOCX] -->|Manual index build| R[Persistent ChromaDB]
-    R -->|Optional vector retrieval| L
-    L --> S[Successful analysis snapshot in Streamlit]
-    W --> S
-    S -->|Prepare letters button| G[Project Letter Generator]
-    G --> U[Separate Russian drafts for review and copying]
+    C --> W[Deterministic Python checks]
+    C --> X[Shared analysis context]
+    W --> X
+    X --> M{Mode}
+    M --> AC[Project Agent loop]
+    M --> MA[Manual AI analysis]
+    D[Approved DOCX] --> I[Local ChromaDB index]
+    I -->|Tool request when needed| AC
+    I -->|Optional user-enabled retrieval| MA
+    AC --> V[Schema and reference validation]
+    V --> R[Structured management issues and summary]
+    R --> T[Run ID and JSON trace]
+    MA --> F[Four-section manual report]
+    F -->|User action| L[Separate letter drafts]
+    R --> H[Human review]
+    L --> H
 ```
 
-## Schedule identity and validation
+## Modules and responsibilities
 
-`ProjectSchedule` contains `version_id`, `name`, `items` and `dependencies`. Each version comes from the dataset's relations. Empty relations or multiple distinct versions are rejected. EPS resolves the display name through the version's parent schedule node.
+| Module | Responsibility |
+| --- | --- |
+| `src/adapters/planr/adapter.py` | Read WBS, relations, attributes, EPS and resolve schedule names |
+| `src/canonical/model.py` | In-memory `ProjectSchedule`, items, versions and typed dependencies |
+| `src/workflows/schedule_actuality.py` | Deterministic due-date / progress-status findings |
+| `src/agent/context.py` | Canonical schedule array, shared analysis date, findings and optional user task |
+| `src/agent/runner.py` | Agent-loop orchestration, model/tool rounds, bounded calls |
+| `src/agent/tools.py` | Only currently registered tool: read-only `search_regulations` |
+| `src/agent/result.py` | Strict management-result contract, evidence-identity validation and text rendering |
+| `src/agent/trace.py` | Technical / semantic events, token counts, status, per-run JSON |
+| `src/agent/analyzer.py` | Existing one-request manual analysis |
+| `src/agent/letters.py` | Separate project-scoped letters from the manual result |
+| `src/rag/` | DOCX extraction, embeddings, ChromaDB index and retrieval |
+| `streamlit_app.py` | Both modes, knowledge-base panel, display and manual actions |
+| `app.py` | Existing manual command-line analysis; not the agent-loop CLI |
 
-An item reference is scoped by `(version_id, item_id)`. Codes are human-readable labels and may coincide across schedules. Python checks receive a single schedule at a time; findings remain indexed by version. Parent and dependency lookup stays local to its containing schedule.
+## Project identity, schedule facts and uncertainty
 
-The existing checks use the UTC calendar finish date and progress. They do not calculate a critical path or infer dependency-driven schedule impact.
+`ProjectSchedule` includes `version_id`, human-readable name, items and *within-schedule* dependencies. A dataset must provide nonempty relations identifying a single version. EPS resolves schedule labels. Work references use (`version_id`, `item_id`); item codes are display identifiers and may repeat between schedules.
 
-## Joint analysis contract
+Each schedule gets its own deterministic findings; the model receives the full canonical schedules together and may also inspect items not flagged by Python. Current/target schedule dates must not be silently treated as actual dates or approved baseline dates. Parent/summary values may be aggregated or stale. Dependencies have supplied type and lag; critical-path effects are not derived.
 
-`build_context()` creates a shared date and an array of schedules. Each schedule retains its full canonical WBS, internal typed dependencies and findings.
+Joint multi-schedule analysis **is implemented**, but automatic discovery of *cross-schedule* dependencies, organization-wide resource constraints or true multi-project impact **is not yet validated**.
 
-`analyze_project()` makes one model request for all selected schedules. Its strict report schema contains four shared sections. Each entry contains references scoped by version and item ID; a null item ID denotes a whole-schedule observation. Returned references and codes are checked against the input.
+## Agent loop and tool use
 
-The analyzer can examine items without deterministic findings. Rules for current and target dates, summary items, dependency uncertainty and unsupported conclusions remain in its prompt.
+The Project Agent's `run_agent()` calls the OpenAI Responses API with:
 
-## Independent corporate retrieval
+1. A shared schedule context and agent instructions.
+2. A strict management-result JSON schema.
+3. A declared `search_regulations(query)` tool, which the LLM **chooses to invoke only when useful**.
+4. Returned tool observations appended to the next model request; the final answer is produced when no further function calls are made.
 
-The `src/rag/` package depends on DOCX, ChromaDB and embedding services. It imports no PLAN-R adapter, canonical schedule model, workflow or project analyzer.
+Limits are `MAX_LLM_CALLS = 8` and `MAX_RAG_CALLS = 3`. The implementation uses `store=False` and passes encrypted reasoning content within an in-memory run history. It does not persist hidden reasoning. Tool dispatch checks the tool name and arguments. When regulatory search fails or has no results, no requirement is invented; the agent can finalize with uncertainty.
 
-- `loader.py` extracts paragraphs and table-cell contents and splits text at 1000/200.
-- `index.py` builds and loads local persistent collections and exposes statistics.
-- `search.py` retrieves three vector-nearest excerpts with filenames.
+The accepted agent result contains:
 
-The UI prepares the retrieval query and passes formatted source/excerpt text to the analyzer's optional `normative_context` argument. Without that argument, the original prompt and context are retained. In RAG mode, unavailable retrieval blocks the AI analysis. Indexing is an explicit knowledge-base action.
+- `summary`: readable management overview for the selected schedules.
+- `issues[]`: `title`, exact `references`, confirmed `facts`, `management_assessment`, `priority` (high / medium / low), `priority_reason`, `uncertainty`, `recommended_action` and `normative_sources`.
+- `projects[]`: project IDs and display names added by Python after validation.
 
-## Letter generation boundary
+`validate_result()` checks shape, source/project identifiers and regulatory-source presence. This is **structural and reference validation**, not automatic verification of every claim in generated prose. Empty `issues[]` is allowed. Agent results do not trigger draft generation, messaging or PMIS mutations.
 
-`src/agent/letters.py` accepts canonical schedules, saved deterministic findings, the structured analysis and its date. It reuses the existing model setting and OpenAI client pattern.
+## Trace and state
 
-For each version it supplies only that project's findings, exclusively project-specific analysis entries and details of referenced items. A shared report entry referencing several versions is omitted from letter inputs to avoid transmitting another project's facts inside free text. The original joint report is preserved.
+Every agent run produces `data/agent_runs/<run_id>.json` with analysis date, schedule/finding counts, timestamps, status, model/tool call counts, token totals, `management_result`, technical events, semantic events and a user-facing text rendering. This file is **a per-run trace**, not a database of stable problem identities or longitudinal project status. The trace directory is Git-ignored.
 
-One additional model request returns `letters`, each with `version_id`, `subject` and `body`. The generator verifies nonempty subjects, the neutral Russian greeting, and an exact one-to-one correspondence with selected versions. The UI maps IDs back to names and provides copyable text. No contacts, delivery integration or transport layer exist.
+The UI stores the current result in `st.session_state`. The manual mode separately stores the latest manual result and draft letters in session state. The local ChromaDB regulatory index persists between sessions.
 
-## Session lifecycle
+No PostgreSQL persistence, problem-state lifecycle, approval ledger, multi-run deduplication or automatic follow-up exists yet.
 
-Streamlit stores one successful snapshot and its letter drafts in `st.session_state`. The snapshot is bound to the selected set of fixture directories, analysis date and RAG mode.
+## Manual mode (retained compatibility)
 
-- A new analysis discards earlier snapshots and drafts before execution.
-- A changed input selection invalidates the previous result.
-- Letter preparation reads the saved snapshot without rerunning the adapter, checks, analyzer or retrieval.
-- A letter-generation error preserves the analysis for retry.
-- Local labels are cached for the browser session. Restart the session after changing local EPS names.
+The manual `analyze_project()` performs a single model request with four arrays: `attention_required`, `analysis`, `missing_information`, `recommended_checks`. Optional RAG is explicitly selected in the UI, retrieves up to three fragments and must succeed for a RAG-enabled manual run.
 
-Only the corporate vector index persists on disk. Analysis and letters are session-local.
+After a successful manual analysis, **«Подготовить письма»** makes a separate model call to produce project-specific drafts. Multi-version observations are excluded from individual letter inputs to prevent accidental cross-project contamination. Drafts remain unsent.
 
-## Human review and confidentiality
+## Corporate RAG and security
 
-A strict schema and validated identifiers constrain structure, but free-text claims still require review. Retrieval is incomplete and does not prove compliance.
+The regulatory subsystem reads approved DOCX paragraphs/tables, builds chunks (up to 1,000 characters, 200 overlap), creates OpenAI embeddings, and stores the vector index locally in ChromaDB. The knowledge-base index is built through an explicit UI action, not recreated on every agent run. Tool searches return up to three snippets with filenames. A source or clause may be cited only when supported by a returned excerpt.
 
-Private fixtures, corporate documents, secrets and vector storage are excluded from Git. Published documentation describes contracts and synthetic examples. Outbound API calls can contain approved project data and regulatory excerpts; deployment requires the owner's authorization for that use.
+Schedule exports, DOCX sources, local indexes, secrets and agent traces are excluded from the repository. Outbound model/embedding requests can include organizational data, so approved datasets and access controls are required before deployment. Public demonstrations must use synthetic or publication-approved anonymized content.
+
+## Target platform: multi-level analysis, not mandatory multi-agent orchestration
+
+The platform's **future** structured storage is expected to separate stable project identity from source version, analysis run, project-health snapshot, issue, issue lifecycle and action/audit records. PostgreSQL is a candidate, **not an installed dependency**.
+
+Upper levels normally consume prepared Project Agent results rather than re-reading schedules:
+
+- **Program**: project contributions, shared milestones and cross-project dependencies toward program outcomes.
+- **Portfolio**: project/program contributions to strategic objectives, priorities and material risks.
+- **PMO**: projects within an office's responsibility, applicable governance requirements and recurring management issues.
+
+Projects can belong to multiple analytical groupings; multiple PMOs can have overlapping areas of interest. Each level needs its own strategy/goal documents, membership and relationship data; project issues **alone** cannot establish strategic performance. Upper-level analysis can be invoked on demand using LLM/RAG and tools; separate agent loops are optional if the requirements justify them. A request for deeper evidence may be routed back to a project-level review.
+
+None of these upper-level functions is implemented by the current repository.
+
+## Near-term engineering focus
+
+Keep the single Project Agent stable, add an adequately **structured overall project state** (not only issue lists), and demonstrate a controlled **Detect -> Propose -> Approve -> Act -> Verify** path. Actual external actions require human confirmation and explicit integrations; a local demo action must be labeled as a simulation. Scheduled/event-triggered runs and further PMIS adapters follow only after the action and data contracts are sound.

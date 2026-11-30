@@ -1,65 +1,76 @@
 # AI Project Control Agent
 
-A manually operated MVP for reviewing project schedules, identifying management-significant issues, and preparing separate Russian email drafts for schedule owners.
+**Keep your PMIS. Add AI-powered project control.**
 
-The application combines deterministic Python checks with one joint AI analysis of selected schedules. Optional retrieval from local corporate documents provides regulatory context. Users review the report before explicitly requesting letter drafts.
+AI Project Control Agent is an intelligent control layer over existing project-management systems (PMIS). It inspects one or several project schedules, identifies management-significant conditions, explains uncertainty and recommends follow-up actions. It does **not** replace the source PMIS.
 
-## Capabilities
+The working MVP includes a **tool-using Project Agent** built with the OpenAI Responses API, plus a separate, retained **manual analysis and letter-drafting workflow** in Streamlit. The Project Agent is the operational core of the envisioned **AI Project Control Platform**, a multi-level analytical layer for projects, programs, portfolios and PMOs. The higher levels are a product direction, **not** an implemented multi-agent system.
 
-- Load locally saved PLAN-R WBS, relations, attributes and EPS JSON responses.
-- Review one or several schedules on a shared analysis date.
-- Detect overdue incomplete items and completed-status/progress mismatches.
-- Produce one structured management report covering all selected schedules.
-- Optionally retrieve three corporate regulatory excerpts for the analysis.
-- Prepare one separate email draft per selected schedule from the saved results.
-- Inspect and copy drafts in Streamlit.
+## Implemented capabilities
 
-## Architecture
+- Read locally saved PLAN-R WBS, relations, attributes and EPS JSON responses through an adapter.
+- Normalize each schedule to an in-memory Canonical Project Model with version-scoped item references and typed *within-schedule* dependencies.
+- Run deterministic Python checks for overdue incomplete work and completed-status/progress mismatches.
+- Review one or several schedules on a common analysis date, optionally guided by a user's analysis request.
+- **Agent control:** run a bounded LLM/tool loop; the model decides whether and when to call `search_regulations` rather than requiring the user to enable RAG for this mode.
+- Return a validated management result with a schedule-level summary and structured issues: evidence, management assessment, priority and rationale, uncertainty, proposed action, and supported regulatory references.
+- Persist per-run JSON traces with a run ID, tool and model events, tokens, status and structured findings under `data/agent_runs/`.
+- **Manual analysis (legacy mode):** produce a four-section joint AI report, optionally include user-enabled regulatory retrieval, then prepare separate Russian email drafts on demand. Drafts are for review/copying, not delivery.
+- Build and query a locally persisted corporate DOCX knowledge base using OpenAI embeddings and ChromaDB.
+
+The current agent toolset contains **one read-only tool**, `search_regulations`. Additional checks, asking participants for information, approval workflows, sending messages and writing to PMIS are **not implemented**. Cross-schedule dependencies and shared-resource impact are not yet validated as end-to-end analytical functions.
+
+## Architecture at a glance
 
 ```text
-Local PLAN-R JSON -> Adapter -> Canonical schedules -> Python checks
-                                   |                       |
-                                   +---- Joint AI analysis-+
-                                              ^
-Approved DOCX -> Local ChromaDB -> Optional retrieval
-                                              |
-                                       Saved report
-                                              |
-                              Prepare letters (manual action)
-                                              |
-                              Separate drafts for human review
+Local PLAN-R JSON exports
+   -> PLAN-R adapter -> Canonical schedules -> Python findings
+                                            |
+                         +------------------+-------------------+
+                         |                                      |
+                  Agent control                           Manual analysis
+                  Responses API loop                      One AI request
+                  LLM chooses RAG tool                    User chooses RAG
+                         |                                      |
+             Validated summary + issues                Four-section report
+                         |                                      |
+             Run JSON + event trace                   Optional draft letters
+                         |                                      |
+                    Human review                           Human review
+
+Approved DOCX -> ChromaDB index -> search_regulations (agent)
+                               \-> optional retrieval (manual analysis)
 ```
 
 | Component | Location |
 | --- | --- |
-| PLAN-R adapter | `src/adapters/planr/adapter.py` |
-| In-memory canonical model | `src/canonical/model.py` |
+| PLAN-R adapter and schedule discovery | `src/adapters/planr/adapter.py` |
+| Canonical project model | `src/canonical/model.py` |
 | Deterministic checks | `src/workflows/` |
-| Context and AI analyzer | `src/agent/context.py`, `src/agent/analyzer.py` |
-| Corporate retrieval | `src/rag/` |
-| Letter generator | `src/agent/letters.py` |
-| Manual interface | `streamlit_app.py` |
-| Existing CLI | `app.py` |
+| Shared model context | `src/agent/context.py` |
+| Agent loop and tool dispatch | `src/agent/runner.py`, `src/agent/tools.py` |
+| Management result schema and validation | `src/agent/result.py` |
+| Run trace and JSON persistence | `src/agent/trace.py` |
+| Legacy manual analysis and letter drafts | `src/agent/analyzer.py`, `src/agent/letters.py` |
+| Corporate RAG | `src/rag/` |
+| Streamlit interface / existing CLI | `streamlit_app.py` / `app.py` |
 
-See [Architecture](docs/ARCHITECTURE.md), [MVP status](docs/MVP_STATUS.md), and [Roadmap](docs/ROADMAP.md).
+See [Architecture](docs/ARCHITECTURE.md), [Current status](docs/MVP_STATUS.md), and [Roadmap](docs/ROADMAP.md).
 
-## Installation
+## Local setup
 
-Python 3.11 is the verified development environment. Install dependencies in a virtual environment.
+Python 3.11 is the verified development environment.
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 Copy-Item .env.example .env
+.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
 ```
 
-Set `OPENAI_API_KEY` in the local `.env`, or supply it through the environment. Existing environment values take precedence. The configured analysis and letter model is `gpt-6-luna`; access to that model is required. Corporate retrieval uses `text-embedding-3-small`.
+Set `OPENAI_API_KEY` in `.env` (or in the environment). The configured model is defined in `src/agent/analyzer.py` and shared by the analysis paths; your API account must have access to it. The embedding model is `text-embedding-3-small`. Model, embeddings and retrieval calls can incur API charges.
 
-Analysis, letter generation, document embeddings and query embeddings can incur API charges. Tests use synthetic documents and mocked API responses.
-
-## Local data
-
-Real project data, corporate DOCX, secrets and vector indexes are excluded from Git. Obtain approved local inputs before running the application. A fresh checkout does not include a ready-to-run corporate dataset.
+**Data are not bundled with the public repository.** Arrange approved test inputs before launching analysis:
 
 ```text
 data/
@@ -70,82 +81,61 @@ data/
     schedule_01/
       wbs.json
       relations.json
-    schedule_02/
-      wbs.json
-      relations.json
-    schedule_03/
-      wbs.json
-      relations.json
+    schedule_02/ ... 
+    schedule_03/ ...
   documents/
-    <approved-document>.docx
+    approved-regulation.docx
   chroma_db/
-    <generated local index>
+  agent_runs/
 ```
 
-The three fixture directories are registered in the current selection list. The canonical model accepts a collection of arbitrary length. Each selected dataset must have at least one relation and exactly one distinct `versionId`. Its display name resolves through the EPS version node and parent schedule node. Missing EPS names use technical fallback labels.
+The current UI knows the three configured schedule directories (`schedule_01`–`schedule_03`). Each dataset must include nonempty relations with exactly one distinct `versionId`. Schedule names are resolved via EPS. The canonical model can accept multiple schedules, but unbounded scale is not established: large inputs may exceed model context or cost limits. PLAN-R data are currently loaded from local JSON exports, not by a verified live synchronization service.
 
-PLAN-R JSON is loaded from disk. Direct API ingestion and pagination are future work.
+## Using Streamlit
 
-## Streamlit workflow
+Both modes share schedule selection, the analysis date and an optional instruction in **«Задача для анализа»**.
 
-```powershell
-.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
-```
+**Agent control — «Агентный контроль (экспериментальный)»**
 
-The interface and generated letters are in Russian.
+1. Select one or more schedules and specify the analysis request if useful.
+2. Click **«Агентный контроль (экспериментальный)»**. No manual RAG toggle is needed for this mode.
+3. Inspect the summary, prioritized issues and the run journal. Results are also written to `data/agent_runs/<run_id>.json`.
+4. The model decides if a focused regulatory search is warranted. No search is also a valid outcome.
 
-1. Select schedules and an analysis date.
-2. Leave **«Использовать RAG (корпоративные регламенты)»** unchecked for the existing schedule-only analysis, or enable it to include retrieved regulations.
-3. Click **«Провести анализ»**.
-4. Review deterministic findings and the unified AI report.
-5. Click **«Подготовить письма»** to request a separate draft for each selected schedule.
-6. Use the copy control in each draft's code block. Check all facts and wording before using a letter.
+The implementation caps runs at **8 LLM requests** and **3 regulatory searches**; these are safety/expense limits, not target counts. Regulatory search failures can be reported and the agent can continue with available evidence. The current agent produces recommendations; it does not execute them.
 
-The report retains four sections: `attention_required`, `analysis`, `missing_information`, and `recommended_checks`. References use version and item IDs internally; the interface displays schedule names and work codes.
+**Manual analysis — «Провести анализ»**
 
-The latest successful analysis is kept in the Streamlit session. Letter preparation reuses that snapshot without loading schedules, rerunning checks, repeating the main AI analysis, or retrieving regulations. It makes one additional model request for the complete letter set. A generation error leaves the analysis available for retry.
+1. Select schedules and date; optionally enable **«Использовать RAG (корпоративные регламенты)»**.
+2. Click **«Провести анализ»** and review the four sections: `attention_required`, `analysis`, `missing_information` and `recommended_checks`.
+3. Optionally click **«Подготовить письма»** to generate separate drafts from the saved manual analysis. Check wording before copying or sending outside the application.
 
-Starting another analysis clears previous drafts. Changing the schedule selection, date or RAG mode invalidates the saved analysis and drafts. Session state is temporary. After changing local fixture files, rerun the analysis; restart the session to refresh cached selection names.
+Manual RAG retrieval is user-controlled and blocks that analysis when required evidence cannot be obtained. Letter generation **does not** run in the agent-mode result path.
 
-## Corporate knowledge base
+The knowledge-base panel **«База знаний (RAG)»** offers separate DOCX indexing and test search. Indexing is explicit; the index persists across application restarts.
 
-Place approved DOCX in `data/documents/`. Open **«База знаний (RAG)»**, click **«Построить индекс»**, and then use **«Найти в документах»** for retrieval-only testing.
+## CLI and tests
 
-The loader reads paragraphs and tables, including nested tables, in document order. It creates chunks of up to 1,000 characters with 200-character overlap and source filenames. ChromaDB persists the index in `data/chroma_db/`. Rebuilding publishes the replacement only after all chunks are saved. A normal application rerun does not regenerate document embeddings.
-
-With RAG enabled for analysis, a shared query covers schedule dates, milestones, dependencies, execution and updates, with extra wording for detected overdue items or status mismatches. Three vector-search results are supplied to the existing analysis call. Unavailable, empty or failed retrieval blocks that analysis instead of silently falling back. The knowledge-base panel remains independently usable.
-
-Letters may use regulatory conclusions already present in their project's analysis. They do not perform another retrieval.
-
-## Existing CLI
+The existing CLI retains its legacy behavior and fixed analysis date (`2026-11-14`); it is **not** a CLI entry point for `run_agent()`.
 
 ```powershell
 .\.venv\Scripts\python.exe app.py --schedule schedule_01
 .\.venv\Scripts\python.exe app.py --schedule schedule_01 schedule_02 schedule_03
-.\.venv\Scripts\python.exe app.py --schedule schedule_01 schedule_02 --show-context
-```
-
-The CLI retains its existing fixed analysis date of 2026-11-14. `--show-context` prints the schedule context without an API request. RAG analysis selection and letter preparation are available through Streamlit.
-
-## Tests
-
-```powershell
+.\.venv\Scripts\python.exe app.py --schedule schedule_01 --show-context
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Tests use synthetic schedules, artificial DOCX, local temporary ChromaDB indexes and embedding/LLM stubs. They cover the existing schedule rules, reference isolation, retrieval, analysis modes and letter lifecycle.
+Automated tests rely on synthetic schedules, temporary documents/indexes and mocked model services. See [Current status](docs/MVP_STATUS.md) for the scope of verification and observed manual agent runs.
 
-## Limitations and publication
+## Limitations, data protection and next steps
 
-- Operation is manual. There is no autonomous control loop or email delivery.
-- Dependencies are evaluated within their own schedules. Cross-schedule dependencies are unsupported.
-- Schedule dates are distinct from actual dates. Target dates alone do not establish an approved baseline.
-- AI output requires human review. Structured output validation cannot establish the factual correctness of every sentence.
-- Letter inputs exclude observations referencing several versions, because their free text can contain another project's facts. Such observations remain in the joint report.
-- Vector retrieval is approximate and incomplete. It can miss the most relevant requirement in the first three results.
-- DOCX extraction does not preserve table geometry or reconstruct missing Word numbering. Images, headers, footers and text boxes may be omitted.
-- A failed process may leave a RAG `build.lock`; remove it only after confirming no build is running.
-- API context limits constrain practical dataset size. There is no automatic batching of the joint analysis.
-- Public demonstrations must use synthetic or explicitly approved anonymized inputs. Review screenshots, pasted reports and copied drafts for confidential information.
+- This is a manually triggered, **read-only** prototype. No timed/event-driven monitoring, participant requests, approvals, action execution or follow-up verification is implemented.
+- Only within-schedule dependency interpretation has been exercised. The agent does not establish critical paths or cross-project impacts without supporting evidence.
+- The current shared `management_result.summary` is an analytical overview, not yet a comprehensive structured project-health record for higher organizational levels.
+- Strict schemas and identifier checks do not guarantee that every free-text management conclusion is factually correct. Human review remains necessary.
+- RAG searches are approximate, DOCX extraction is incomplete for complex layouts, and real project data must be approved before being transmitted to external APIs.
+- Sensitive fixtures, corporate DOCX, secrets, indexes and agent-run JSON are excluded from Git. Use synthetic or expressly approved anonymized material in public demonstrations.
 
-Competition cards, business canvases, extended concepts and presentation materials are maintained separately.
+Near-term priorities: richer structured project state, a controlled **Detect -> Propose -> Approve -> Act -> Verify** demonstration, and then scheduled/event-based monitoring as warranted. The long-term AI Project Control Platform uses retained structured project results plus strategy, program and PMO context for on-demand multi-level analysis; it does **not** require a separate autonomous agent at every level.
+
+The championship's [Agent Card, Extended Concept and Business Canvas](https://drive.google.com/drive/folders/1QvSTpUIiETx8VihGPDNdkkbU97skuQG4) are maintained separately from repository technical documentation.
