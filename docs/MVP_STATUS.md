@@ -1,71 +1,71 @@
 # MVP Status
 
-## Implemented
+**Status as of 2026-11-30.** This page describes code published in the repository, not all changes that may exist only in a local working copy. Product motto: **Keep your PMIS. Add AI-powered project control.**
 
-| Capability | Confirmed behavior |
+## Implemented in this repository
+
+| Area | Verified code-level functionality |
 | --- | --- |
-| PLAN-R data loading | Local JSON WBS, relations, attribute dictionary and EPS |
-| Schedule selection | Three configured local fixture directories; one or several may be selected |
-| Canonical data | Separate in-memory schedules with version-scoped items and dependencies |
-| Python checks | Overdue incomplete items and completed-status/progress mismatches |
-| Management analysis | One joint OpenAI Responses request, four report sections and validated references |
-| Optional corporate RAG | Local DOCX ingestion, persistent ChromaDB, OpenAI embeddings and vector retrieval |
-| Analysis modes | Original schedule-only context or three retrieved regulatory excerpts |
-| Project letters | One manual request creates a separate Russian draft for every selected schedule |
-| UI state | Successful report retained for letter preparation; changed inputs invalidate prior results |
-| Existing CLI | Single/multiple schedule analysis and API-free context inspection |
+| PLAN-R input | Load local WBS/relations/attributes/EPS JSON exports through the adapter |
+| Canonical representation | Version-scoped work items, schedule names and typed intra-schedule relations |
+| Selection and user request | One or several configured schedules, shared date, optional analysis request |
+| Deterministic controls | Overdue incomplete work; completed status inconsistent with progress |
+| **Project Agent loop** | Responses API with model-selected tool calls, bounded by 8 model and 3 RAG calls |
+| Agent tool | Read-only `search_regulations` search with up to three excerpts per invocation |
+| **Management result** | Validated `summary` and structured `issues[]` with facts, priorities, uncertainty, recommendations and references |
+| **Trace** | Run ID, counts, tokens, technical/semantic events and JSON in `data/agent_runs/` |
+| Manual AI analysis | A separate one-request report with four established sections |
+| Manual RAG mode | User-enabled retrieval of three regulatory snippets for the manual report |
+| Corporate knowledge base | Approved DOCX ingestion, persistent local ChromaDB, embeddings and test search |
+| Letters | User-triggered separate Russian drafts from the saved **manual** report, without delivery |
+| Interfaces | Streamlit supports both modes; existing CLI remains manual-only |
+| Tests | Automated tests for adapters, schedules, RAG, agent logic, trace, references, letters and UI behavior |
 
-## Sources and integration status
+There is **one working Project Agent**, not distinct Program/Portfolio/PMO agents. Calling the agent on multiple selected schedules does not by itself implement cross-project dependencies.
 
-PLAN-R is represented by saved JSON API responses on the local filesystem. Live API connectivity, pagination and scheduled synchronization have not been implemented. EPS provides schedule names using the version ID found in relations. A dataset without relations is outside the current MVP.
+## Observed agent runs
 
-Corporate knowledge comes from locally approved DOCX. The index stores source filenames and extracted chunks. `text-embedding-3-small` is used for document and query embeddings. Search is vector-only with three results; hybrid search remains experimental.
+On **2026-11-29**, control scenarios were exercised on locally supplied schedule data:
 
-Microsoft Project Server 2019 / ISUP connectivity, other corporate systems, contact directories and email delivery are future work.
+| Scenario | Schedules | Model calls | Regulatory searches | Tokens | Outcome |
+| --- | ---: | ---: | ---: | ---: | --- |
+| Single schedule | 1 | 1 | 0 | 13,787 | 2 structured issues |
+| Three schedules with tool use | 3 | 3 | 2 | 76,617 | 4 structured issues |
+| Three schedules, final control run | 3 | 1 | 0 | 26,673 | 3 structured issues |
 
-## Analysis and letters
+These are **observed runs**, not a reliability, cost or quality benchmark. The variation shows why repeatable evaluation is still needed. A completed run with zero RAG calls is valid: the model chose not to search regulations. Totals count all model calls in each run. No actual API dollar cost is asserted.
 
-Python establishes formal data conditions. The AI layer adds management-oriented interpretation and checks the complete supplied canonical schedule. Current/target schedule dates do not establish actual dates or an approved baseline.
-
-Letters are a separate step after successful analysis. The generator receives project-isolated saved results, without another graph analysis or regulatory search. Output correspondence is checked by version ID. A project without supported concerns can receive a short neutral letter.
-
-The schema validates structure and identity, rather than factual correctness of generated prose. A user must verify drafts before copying or sending them manually.
-
-## Verification
-
-The automated suite is run with:
+The automated suite can be invoked with:
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-Verification uses synthetic schedules and DOCX, real temporary ChromaDB persistence, embedding stubs and mocked OpenAI responses. Coverage includes:
+It uses synthetic schedules, document fixtures, temporary indexes and API mocks; no paid external AI run is required. The table above records manual agent execution separately from automated test results. No fresh full-suite execution is claimed by this documentation update.
 
-- Existing date/status/progress checks and canonical relations.
-- Single and multiple schedules with colliding codes and local identifiers.
-- Joint context, one shared analysis request and reference validation.
-- DOCX paragraphs/tables, chunk overlap, metadata, persistence and rebuild failure.
-- RAG-off compatibility, RAG-on context and blocking unavailable retrieval.
-- One or three letter drafts, version correspondence and isolated inputs.
-- Letter preparation without repeated loading, checking, AI analysis or retrieval.
-- Draft reset, stale-selection invalidation and generation failure recovery.
+## Data and integration status
 
-Python 3.11 is the verified local runtime. No paid API calls are part of automated verification.
+- PLAN-R ingest currently reads **saved local JSON API responses**. The adapter is implemented; end-to-end live API ingestion, authentication/pagination and scheduled synchronization still need integration work.
+- RAG uses approved local corporate DOCX and ChromaDB. Retrieval is approximate and excerpts are not exhaustive.
+- Individual dependencies are interpreted **inside** a schedule. Cross-schedule dependencies and consolidated resources are not proven in the current experiments.
+- The Project Agent returns recommendations and evidence; it does **not** send letters, request participant responses, change schedules or perform other external actions.
+- The manual letter generator is a separate, user-initiated flow; it is not a tool available to the current Project Agent.
+- Structured results and event traces are retained **per run in JSON**, not in PostgreSQL. There is not yet a stable project-status/issue-lifecycle database.
+- A readable `summary` and prioritized issues are available. A comprehensive structured project-health snapshot for multi-level analysis remains a planned enhancement.
 
-Stage 4.3 verification passed all 42 automated tests. An additional Streamlit AppTest
-used synthetic schedules and mocked APIs to confirm single/three-project drafts,
-both RAG modes, snapshot reuse, and draft reset after reanalysis.
+## Known limitations
 
-## Current limitations
+Model outputs are checked for schema and exact reference validity, but their explanatory text still needs management review. Current and target dates are schedule fields, not confirmed actual dates or an approved baseline. Critical-path or cross-project impact should not be asserted without evidence.
 
-Operation requires manual actions and approved local data. Analysis results and letters live in the current Streamlit session.
+The app currently requires manual initiation. No approvals, controlled external execution, delivery confirmation, monitoring scheduler, event triggers, persistent issue resolution state, or upper-level program/portfolio/PMO analysis has been implemented.
 
-A selected graph must have one distinct version ID in nonempty relations. Cross-schedule dependency processing is unsupported.
+Input size, API charges and retrieval quality constrain practical scale. Confidential project exports, corporate DOCX, local indexes, secrets and run traces are omitted from Git. Only synthetic or publication-approved anonymized data should be shown publicly.
 
-API request size limits apply. Retrieval can rank a direct requirement below the first three candidates. DOCX table geometry, text embedded in images and automatic numbering may be lost. Clause numbers are cited only when present in available evidence.
+## Immediate direction
 
-Shared multi-version report observations remain visible in the joint report but are excluded from separate letter inputs. Contact discovery, approval tracking, sending and autonomous follow-up are not implemented.
+1. Strengthen structured project state alongside issue reporting, so higher levels can reason about the status of **all** projects, including those without detected issues.
+2. Implement one demonstrable human-supervised **Detect -> Propose -> Approve -> Act -> Verify** workflow, with actual and simulated actions clearly distinguished.
+3. Add useful participant follow-up and later scheduled/event-driven monitoring within explicit permission and safety boundaries.
+4. Prepare a judged demo, pitch and repeatable evaluations; then extend the storage and multi-level analytical capabilities without requiring a fixed multi-agent hierarchy.
 
-## Publication boundary
-
-Corporate fixtures and DOCX, indexes, personal information and secrets must remain local. Use synthetic or explicitly publication-approved anonymized datasets for demonstrations. Competition concept documents and presentation materials have separate ownership and are outside this implementation stage.
+See the [Roadmap](ROADMAP.md) for delivery priorities and [Architecture](ARCHITECTURE.md) for system boundaries.
