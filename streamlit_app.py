@@ -10,6 +10,7 @@ from src.agent.analyzer import SECTION_FIELDS, analyze_project
 from src.agent.model import format_references
 from src.agent.letters import generate_letters
 from src.agent.runner import run_agent
+from src.agent.result import replace_version_ids
 from src.workflows.schedule_actuality import check_schedule_actuality
 
 
@@ -203,7 +204,7 @@ def main() -> None:
         if management:
             names = {p["version_id"]: p["name"] for p in management["projects"]}
             st.caption("Графики: " + "; ".join(names.values()))
-            st.markdown(management["summary"])
+            st.markdown(replace_version_ids(management["summary"], management["projects"]))
             priorities = {"high": "Высокий", "medium": "Средний", "low": "Низкий"}
             for issue in sorted(management["issues"], key=lambda issue: list(priorities).index(issue["priority"])):
                 st.subheader(issue["title"])
@@ -228,10 +229,12 @@ def main() -> None:
                 for source in issue["normative_sources"]:
                     st.caption(source["source"] + (" — пункт " + source["clause"] if source["clause"] else ""))
         with st.expander("Ход работы агента", expanded=False):
+            st.subheader("Технический журнал")
             for event in result["technical_events"]:
                 st.text(f"Шаг {event['step']}: {event['event']} — {event.get('status', '')}")
                 if event["event"] == "tool_result":
                     st.caption(f"{event['tool']}; фрагментов: {event['fragment_count']}")
+            st.subheader("Смысловой журнал")
             for event in result["semantic_events"]:
                 if event["event"] == "management_conclusion":
                     continue

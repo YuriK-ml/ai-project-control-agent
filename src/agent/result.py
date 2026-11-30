@@ -96,6 +96,15 @@ def validate_result(text: str, schedules: Sequence[ProjectSchedule], fragments: 
     return {"projects": [{"version_id": s.version_id, "name": s.name} for s in schedules], **result}
 
 
+def replace_version_ids(text: str, projects: list[dict]) -> str:
+    """Replace only complete known identifiers, in one pass without changing data."""
+    names = {p["version_id"]: p["name"] for p in projects if p["version_id"]}
+    if not names:
+        return text
+    pattern = r"(?<![\w-])(?:" + "|".join(re.escape(key) for key in sorted(names, key=len, reverse=True)) + r")(?![\w-])"
+    return re.sub(pattern, lambda match: names[match.group()], text)
+
+
 def render_result(result: dict) -> str:
     """Compatibility text derived solely from the validated structured result."""
     names = {p["version_id"]: p["name"] for p in result["projects"]}
@@ -110,4 +119,4 @@ def render_result(result: dict) -> str:
         ) if issue[key])
         lines.extend(s["source"] + (" — " + s["clause"] if s["clause"] else "")
                      for s in issue["normative_sources"])
-    return "\n".join(lines)
+    return replace_version_ids("\n".join(lines), result["projects"])

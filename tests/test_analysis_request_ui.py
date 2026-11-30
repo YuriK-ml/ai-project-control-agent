@@ -232,3 +232,34 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.analyze.assert_not_called()
         self.letters.assert_not_called()
         self.retrieve.assert_not_called()
+
+    def test_agent_summary_uses_names_and_journal_headings_are_inside_existing_expander(self):
+        management = self.agent_result["management_result"]
+        management["summary"] = "Проверить v1; unknown-version без изменений."
+        in_expander = False
+        headings = []
+
+        def enter():
+            nonlocal in_expander
+            in_expander = True
+
+        def leave(*args):
+            nonlocal in_expander
+            in_expander = False
+
+        def heading(text):
+            if text in ("Технический журнал", "Смысловой журнал"):
+                self.assertTrue(in_expander)
+                headings.append(text)
+
+        block = self.st.expander.return_value
+        block.__enter__.side_effect = enter
+        block.__exit__.side_effect = leave
+        self.st.subheader.side_effect = heading
+        self.render("Агентный контроль (экспериментальный)")
+        self.st.markdown.assert_called_once_with("Проверить Project 1; unknown-version без изменений.")
+        self.assertEqual(management["summary"], "Проверить v1; unknown-version без изменений.")
+        self.assertEqual(headings, ["Технический журнал", "Смысловой журнал"])
+        self.st.expander.assert_called_once_with("Ход работы агента", expanded=False)
+        self.analyze.assert_not_called()
+        self.letters.assert_not_called()

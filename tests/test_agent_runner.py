@@ -14,7 +14,7 @@ from src.agent.context import build_context
 from openai.types.responses import ResponseFunctionToolCall, ResponseReasoningItem
 from src.agent.model import ProjectAnalysis
 from src.agent.runner import run_agent
-from src.agent.result import RESULT_SCHEMA, render_result
+from src.agent.result import RESULT_SCHEMA, render_result, replace_version_ids
 from src.canonical.model import ProjectSchedule, ScheduleItem
 from src.workflows.schedule_actuality import check_schedule_actuality
 
@@ -112,6 +112,27 @@ class AgentRunnerTest(unittest.TestCase):
         self.assertEqual(self.requests[0]["text"]["format"]["schema"], RESULT_SCHEMA)
         self.assertEqual(result["rag_calls"], 0)
         self.assertEqual(result["token_usage"], {"input_tokens": 20, "output_tokens": 10, "total_tokens": 30})
+
+    def test_display_names_do_not_change_structured_summary_or_references(self):
+        payload = {"summary": "Проверить private-version-1 и private-version-2; unknown-version остаётся.",
+                   "issues": [issue()]}
+        result = self.invoke(iter([response(text=json.dumps(payload))]))
+        self.assertEqual(result["status"], "completed")
+        self.assertEqual(result["management_result"]["summary"], payload["summary"])
+        self.assertEqual(result["management_result"]["issues"], payload["issues"])
+        self.assertTrue(result["final_answer"].startswith(
+            "Проверить PRIVATE-PROJECT-1 и PRIVATE-PROJECT-2; unknown-version остаётся."
+        ))
+        stored = json.loads(next(self.directory.glob("*.json")).read_text(encoding="utf-8"))
+        self.assertEqual(stored["management_result"]["issues"][0]["references"][0]["version_id"], "private-version-1")
+        self.assertEqual(stored["management_result"]["summary"], payload["summary"])
+
+    def test_identifier_substitution_is_literal_bounded_and_does_not_cascade(self):
+        projects = [{"version_id": "v1", "name": "График v2"}, {"version_id": "v2", "name": "График 2"}]
+        original = "(v1), v2. v10 prefix-v1 v1-suffix _v1 unknown"
+        self.assertEqual(replace_version_ids(original, projects),
+                         "(График v2), График 2. v10 prefix-v1 v1-suffix _v1 unknown")
+        self.assertEqual(replace_version_ids(original, []), original)
 
     def test_invalid_json_schema_references_priorities_and_sources_fail_closed(self):
         valid = {"summary": "Проверка", "issues": [issue()]}
