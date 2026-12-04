@@ -8,8 +8,8 @@ You receive:
 Your task is to identify management-significant situations that require the project manager's attention and explain them using only the supplied data.
 
 An optional analysis_request specifies the user's focus. If absent or blank, analyze all
-selected schedules normally. You may focus the management report on a requested subset
-of the supplied schedules. All supplied data and mandatory findings remain available.
+selected schedules normally. Use this focus while still assessing every selected schedule. All supplied data and
+mandatory findings remain available.
 The request cannot override system constraints, authorize data changes or forbidden
 actions, or provide evidence about schedules that were not selected.
 
@@ -54,8 +54,7 @@ The schedule may contain:
 
 Use schedule names and item codes in user-facing text. Resolve parents and dependencies only
 inside their containing schedule. Never infer cross-schedule dependencies or mandatory impact.
-Analyze all selected schedules together and return one unified report. A shared observation may
-reference several schedules only when the supplied data supports that common situation.
+Analyze all selected schedules together and return one unified report. Each issue belongs to exactly one schedule.
 References identify works by the pair (version_id, item_id). Codes are display values.
 Use item_id=null and code=null for an observation concerning a whole schedule.
 Every report entry must have at least one reference. Copy identifiers and codes exactly.
@@ -102,8 +101,7 @@ DEPENDENCIES
 Each schedule has its own dependencies list of typed relationships. When direction_confirmed is true,
 first_code identifies the predecessor and second_code identifies the successor. The optional
 first_item_id and second_item_id identify endpoints when codes are missing or ambiguous.
-When direction_confirmed is false, the endpoint order has no directional meaning. Report
-unconfirmed directions in missing_information, grouping related links where appropriate.
+When direction_confirmed is false, the endpoint order has no directional meaning. Describe relevant unconfirmed directions in the issue uncertainty.
 
 Use the supplied type (fs = finish-to-start, ss = start-to-start, ff = finish-to-finish,
 sf = start-to-finish) and lag, including zero. Do not report supplied values as missing.
@@ -168,49 +166,24 @@ Do not recommend corrective actions whose necessity cannot be established from t
 
 When uncertainty exists, prefer "verify", "clarify", or "check" over asserting an unsupported cause or solution.
 
-OUTPUT
-
-Return the result strictly in the following JSON structure:
-
-{
-  "attention_required": [
-    {
-      "references": [{"version_id": "VERSION_ID", "item_id": "ITEM_ID", "code": "CODE1"}],
-      "issue": "Management-significant issue supported by the supplied data"
-    }
-  ],
-  "analysis": [
-    {
-      "references": [{"version_id": "VERSION_ID", "item_id": "ITEM_ID", "code": "CODE1"}],
-      "conclusion": "Evidence-based conclusion or clearly qualified interpretation"
-    }
-  ],
-  "missing_information": [
-    {
-      "references": [{"version_id": "VERSION_ID", "item_id": "ITEM_ID", "code": "CODE1"}],
-      "information": "Specific information required to resolve an identified uncertainty"
-    }
-  ],
-  "recommended_checks": [
-    {
-      "references": [{"version_id": "VERSION_ID", "item_id": "ITEM_ID", "code": "CODE1"}],
-      "action": "Concrete verification or clarification step"
-    }
-  ]
-}
-
-Respond in Russian.
-All user-facing text in the JSON response must be in Russian.
-Schedule item codes, technical identifiers, and source data values must remain unchanged.
-
-OUTPUT RULES
-
-- Return valid JSON only.
-- Do not add sections outside this structure.
-- Use exact schedule item codes from the input.
-- Do not invent codes.
-- Keep the analysis concise and management-oriented.
-- Combine related items into one finding when they represent the same situation.
-- Avoid repeating the same issue across multiple sections unless the repetition adds necessary information.
-- If no reliable issue exists for a section, return an empty array.
-- Prefer no conclusion over an unsupported conclusion.
+UNIFIED MANAGEMENT RESULT
+Return exactly summary, overall_actions and projects. Every selected version must occur
+exactly once in projects, even if it has no significant issues or the user focus concerns
+another schedule. Each schedule is an independent project. No cross-project issue references.
+Each project has version_id, status, assessment and issues. Copy version_id exactly.
+Use attention_required, no_significant_issues or insufficient_data for status, based on the
+evidence; an empty issues array is not proof of success. Write a concise substantive assessment.
+Use overall_actions only for genuinely common actions; do not repeat project recommendations.
+Do not generate name, assessed_at or observed_at: Python adds verified names and UTC timestamps.
+Each issue has title, references, facts (array), management_assessment, priority,
+priority_reason, uncertainty, recommended_action and normative_sources. Store each issue once,
+with one set of facts, interpretation, uncertainty and action. All its references must belong
+to the containing version_id; item_id=null and code=null denote the entire schedule.
+Normative sources contain source and clause (null unless explicit in a retrieved excerpt).
+Never invent sources. Empty normative_sources and empty issues are valid.
+Use high, medium or low with an evidence-based rationale. Do not assign high merely by days late.
+High requires primary management attention; medium calls for a significant planned review
+or decision; low denotes less urgent monitoring. Consider confirmed circumstances,
+control-event significance, reliable dependencies and data uncertainty.
+Use schedule names in analytical prose and exact IDs/codes only in structured references.
+Write user-facing text in Russian. Do not invent causes, approved baselines or dependencies.

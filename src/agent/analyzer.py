@@ -1,22 +1,17 @@
 import json
 import os
+import re
 from datetime import date
 from pathlib import Path
 from typing import Optional, Sequence
 
 from src.agent.context import build_context
-from src.agent.model import ProjectAnalysis
+from src.agent.result import RESULT_SCHEMA, validate_result
+from src.agent.trace import new_run, record_usage, save_run
 from src.canonical.model import ProjectSchedule
 from src.workflows.model import ControlFinding
 
-
 MODEL = "gpt-6-luna"
-SECTION_FIELDS = {
-    "attention_required": "issue",
-    "analysis": "conclusion",
-    "missing_information": "information",
-    "recommended_checks": "action",
-}
 
 RAG_INSTRUCTIONS = """
 CORPORATE REGULATIONS
@@ -34,6 +29,22 @@ Keep all existing rules for dates, milestones, hierarchy, dependencies and uncer
 """
 
 
+def regulation_query(findings, analysis_request):
+    query = (
+        "Требования корпоративных регламентов к контролю исполнения проекта: "
+        "базовые и целевые сроки, актуальные сроки, контрольные события и вехи, "
+        "зависимости работ, фактическое выполнение и актуализация графика."
+    )
+    rules = {finding.rule_id for entries in findings.values() for finding in entries}
+    if "OVERDUE_INCOMPLETE" in rules:
+        query += " Незавершённые работы с истёкшим сроком и действия при отклонении сроков."
+    if "STATUS_PROGRESS_MISMATCH" in rules:
+        query += " Согласованность статуса завершения и процента выполнения работ."
+    if analysis_request:
+        query += " Задача пользователя: " + analysis_request
+    return query
+
+
 def analyze_project(
     schedules: Sequence[ProjectSchedule],
     findings: dict[str, list[ControlFinding]],
@@ -41,110 +52,61 @@ def analyze_project(
     *,
     normative_context: Optional[str] = None,
     analysis_request: Optional[str] = None,
-) -> ProjectAnalysis:
+    use_rag: bool = False,
+    trace_directory: Optional[Path] = None,
+) -> dict:
     context = build_context(schedules, findings, as_of_date, analysis_request=analysis_request)
-    if normative_context is not None:
-        if not normative_context.strip():
-            raise ValueError("Нормативный контекст пуст. Анализ с RAG невозможен.")
-        payload = json.loads(context)
-        payload["normative_context"] = normative_context
-        context = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
-    api_key = os.environ.get("OPENAI_API_KEY")
-    if not api_key:
-        raise RuntimeError(
-            "OPENAI_API_KEY не задан. Укажите его в файле .env в корне проекта "
-            "или в переменной окружения."
-        )
-
-    from openai import APIError, OpenAI
-
-    prompt = (Path(__file__).parent / "prompts/project_analysis.txt").read_text(encoding="utf-8")
-    if normative_context is not None:
-        prompt += "\n\n" + RAG_INSTRUCTIONS
-    properties = {
-        section: {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "properties": {
-                    "references": {
-                        "type": "array",
-                        "minItems": 1,
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "version_id": {"type": "string"},
-                                "item_id": {"type": ["string", "null"]},
-                                "code": {"type": ["string", "null"]},
-                            },
-                            "required": ["version_id", "item_id", "code"],
-                            "additionalProperties": False,
-                        },
-                    },
-                    field: {"type": "string"},
-                },
-                "required": ["references", field],
-                "additionalProperties": False,
-            },
-        }
-        for section, field in SECTION_FIELDS.items()
-    }
-    with OpenAI(api_key=api_key, max_retries=0) as client:
-        try:
-            response = client.responses.create(
-                model=MODEL,
-                instructions=prompt,
-                input=context,
-                store=False,
-                text={
-                    "format": {
-                        "type": "json_schema",
-                        "name": "project_analysis",
-                        "strict": True,
-                        "schema": {
-                            "type": "object",
-                            "properties": properties,
-                            "required": list(properties),
-                            "additionalProperties": False,
-                        },
-                    }
-                },
-            )
-        except APIError as error:
-            raise RuntimeError(f"Ошибка OpenAI API ({type(error).__name__}).") from None
-    if response.status != "completed" or not response.output_text:
-        raise RuntimeError(f"OpenAI returned no complete structured analysis (status: {response.status}).")
+    if normative_context is not None and not normative_context.strip():
+        raise ValueError("Нормативный контекст пуст. Анализ с RAG невозможен.")
+    run = new_run("manual", schedules, findings, as_of_date, MODEL)
+    directory = trace_directory or Path(__file__).resolve().parents[2] / "data/analysis_runs"
+    fragments = []
     try:
-        result = json.loads(response.output_text)
-        _validate_result(result, schedules)
-        return ProjectAnalysis(**result)
-    except (ValueError, KeyError, TypeError, AttributeError):
-        raise RuntimeError("AI вернул некорректный отчёт или ссылки на графики и работы.") from None
-
-
-def _validate_result(result: dict, schedules: Sequence[ProjectSchedule]) -> None:
-    items_by_version = {
-        schedule.version_id: {item.id: item.code for item in schedule.items}
-        for schedule in schedules
-    }
-    if set(result) != set(SECTION_FIELDS):
-        raise ValueError("Invalid sections")
-    for section, field in SECTION_FIELDS.items():
-        if not isinstance(result[section], list):
-            raise ValueError("Invalid section")
-        for entry in result[section]:
-            if set(entry) != {"references", field} or not isinstance(entry[field], str):
-                raise ValueError("Invalid entry")
-            references = entry["references"]
-            if not isinstance(references, list) or not references:
-                raise ValueError("Missing references")
-            for reference in references:
-                if set(reference) != {"version_id", "item_id", "code"}:
-                    raise ValueError("Invalid reference")
-                items = items_by_version[reference["version_id"]]
-                item_id = reference["item_id"]
-                if item_id is None:
-                    if reference["code"] is not None:
-                        raise ValueError("Schedule reference must have no code")
-                elif item_id not in items or reference["code"] != items[item_id]:
-                    raise ValueError("Unknown item or incorrect code")
+        if use_rag:
+            from src.rag.index import VectorIndex
+            from src.rag.search import search
+            run["metrics"]["rag_calls"] = 1
+            try:
+                fragments = search(VectorIndex(Path(__file__).resolve().parents[2] / "data/chroma_db"),
+                                   regulation_query(findings, analysis_request), top_k=3)
+                if not fragments or any(not f["source"].strip() or not f["text"].strip() for f in fragments):
+                    raise ValueError("No regulatory evidence")
+                normative_context = "\n\n".join(f"Источник: {f['source']}\n{f['text']}" for f in fragments)
+            except Exception:
+                raise RuntimeError("Анализ с RAG невозможен: нормативная база недоступна или поиск завершился ошибкой.") from None
+        elif normative_context is not None:
+            fragments = [{"source": match[0], "text": match[1]} for match in re.findall(
+                r"Источник: ([^\n]+)\n(.*?)(?=\n\nИсточник: |\Z)", normative_context, re.S
+            )]
+        if normative_context is not None:
+            payload = json.loads(context)
+            payload["normative_context"] = normative_context
+            context = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        api_key = os.environ.get("OPENAI_API_KEY")
+        if not api_key:
+            raise RuntimeError("Укажите OPENAI_API_KEY в файле .env в корне проекта.")
+        from openai import OpenAI
+        prompt = (Path(__file__).parent / "prompts/project_analysis.txt").read_text(encoding="utf-8")
+        if normative_context is not None:
+            prompt += "\n\n" + RAG_INSTRUCTIONS
+        with OpenAI(api_key=api_key, max_retries=0) as client:
+            run["metrics"]["llm_calls"] = 1
+            response = client.responses.create(
+                model=MODEL, instructions=prompt, input=context, store=False,
+                text={"format": {"type": "json_schema", "name": "management_result",
+                                 "strict": True, "schema": RESULT_SCHEMA}},
+            )
+        record_usage(run["metrics"], response)
+        if response.status != "completed" or not response.output_text:
+            raise ValueError("Incomplete analysis")
+        run["management_result"] = validate_result(response.output_text, schedules, fragments)
+        run["status"] = "completed"
+    except Exception as error:
+        run["status"] = "failed"
+        run["technical_events"].append({"event": "analysis_failed", "error_type": type(error).__name__})
+        save_run(run, directory)
+        if isinstance(error, RuntimeError):
+            raise
+        raise RuntimeError("AI вернул некорректный отчёт, ссылки или анализ недоступен.") from None
+    run["technical_events"].append({"event": "analysis_completed"})
+    return save_run(run, directory)

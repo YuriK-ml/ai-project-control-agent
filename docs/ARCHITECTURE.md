@@ -29,7 +29,7 @@ flowchart TD
     AC --> V[Schema and reference validation]
     V --> R[Structured management issues and summary]
     R --> T[Run ID and JSON trace]
-    MA --> F[Four-section manual report]
+    MA --> F[Shared management result]
     F -->|User action| L[Separate letter drafts]
     R --> H[Human review]
     L --> H
@@ -75,22 +75,36 @@ Limits are `MAX_LLM_CALLS = 8` and `MAX_RAG_CALLS = 3`. The implementation uses 
 The accepted agent result contains:
 
 - `summary`: readable management overview for the selected schedules.
-- `issues[]`: `title`, exact `references`, confirmed `facts`, `management_assessment`, `priority` (high / medium / low), `priority_reason`, `uncertainty`, `recommended_action` and `normative_sources`.
-- `projects[]`: project IDs and display names added by Python after validation.
+- `overall_actions[]`: genuinely common actions without duplicating project recommendations.
+- `projects[]`: exactly one result per selected `version_id`, with Python-confirmed `name`,
+  model-assigned `status` and `assessment`, UTC `assessed_at`, and `issues[]`.
+- Each issue contains `title`, project-local `references`, `facts`, `management_assessment`,
+  `priority`, `priority_reason`, `uncertainty`, `recommended_action`, `normative_sources`
+  and Python-added UTC `observed_at`.
+
+The model schema excludes names and timestamps; Python adds them after checking complete
+project coverage and exact source identities. An empty issue list does not imply project
+success. Cross-project issues are not supported. Both modes use `src/agent/result.py`.
 
 `validate_result()` checks shape, source/project identifiers and regulatory-source presence. This is **structural and reference validation**, not automatic verification of every claim in generated prose. Empty `issues[]` is allowed. Agent results do not trigger draft generation, messaging or PMIS mutations.
 
 ## Trace and state
 
-Every agent run produces `data/agent_runs/<run_id>.json` with analysis date, schedule/finding counts, timestamps, status, model/tool call counts, token totals, `management_result`, technical events, semantic events and a user-facing text rendering. This file is **a per-run trace**, not a database of stable problem identities or longitudinal project status. The trace directory is Git-ignored.
+Every manual or agent run produces `data/analysis_runs/<run_id>.json` with analysis date, selected project identities, UTC timestamps, status, `management_result`, exact version-grouped `control_findings`, metrics and applicable technical/semantic events. No duplicate text result or full source schedules/documents are persisted. Missing usage metrics are null; LLM token totals exclude unavailable embedding usage. Writes flush and atomically replace a temporary file. This file is **a per-run trace**, not a database of stable problem identities or longitudinal project status. The trace directory is Git-ignored.
 
 The UI stores the current result in `st.session_state`. The manual mode separately stores the latest manual result and draft letters in session state. The local ChromaDB regulatory index persists between sessions.
 
 No PostgreSQL persistence, problem-state lifecycle, approval ledger, multi-run deduplication or automatic follow-up exists yet.
 
+The shared Streamlit renderer displays current and archived management results. The
+**«Архив анализов»** view reads only validated new-format JSON, newest first, before any
+fixture loading or knowledge-base initialization. It needs no API key or source schedule.
+Corrupt files are isolated. Old `data/agent_runs/` files are neither migrated nor deleted.
+Diagnostics remain in JSON rather than the main report. Archive viewing cannot draft letters.
+
 ## Manual mode (retained compatibility)
 
-The manual `analyze_project()` performs a single model request with four arrays: `attention_required`, `analysis`, `missing_information`, `recommended_checks`. Optional RAG is explicitly selected in the UI, retrieves up to three fragments and must succeed for a RAG-enabled manual run.
+The manual `analyze_project()` performs a single model request using the same schema and validation as the agent. RAG is enabled by default in the UI, can be disabled, retrieves up to three fragments and must succeed for a RAG-enabled manual run. Simple service events and real metrics are saved without manufacturing an agent trace.
 
 After a successful manual analysis, **«Подготовить письма»** makes a separate model call to produce project-specific drafts. Multi-version observations are excluded from individual letter inputs to prevent accidental cross-project contamination. Drafts remain unsent.
 

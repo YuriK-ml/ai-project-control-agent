@@ -7,9 +7,9 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 from src.adapters.planr.adapter import SCHEDULE_NAMES, load_project_schedule
-from src.agent.analyzer import SECTION_FIELDS, analyze_project
+from src.agent.analyzer import analyze_project
 from src.agent.context import build_context
-from src.agent.model import format_references
+from src.agent.result import render_result
 from src.workflows.schedule_actuality import check_schedule_actuality
 
 
@@ -64,14 +64,7 @@ def main() -> None:
     except RuntimeError as error:
         raise SystemExit(str(error)) from error
 
-    for section, field in SECTION_FIELDS.items():
-        print(f"\n{section.replace('_', ' ').upper()}")
-        entries = getattr(analysis, section)
-        if not entries:
-            print("—")
-        for entry in entries:
-            prefix = "[" + format_references(entry["references"], schedules) + "] "
-            print(f"- {prefix}{entry[field]}")
+    print(render_result(analysis["management_result"]))
 
 
 if __name__ == "__main__":

@@ -2,12 +2,16 @@ import json
 import logging
 import os
 import re
+import math
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional
-from uuid import uuid4
+from uuid import uuid4, UUID
+from dataclasses import asdict
+from dataclasses import fields
 
-from src.agent.result import render_result
+from src.agent.result import check_utc, validate_saved_result
+from src.workflows.model import ControlFinding
 
 
 def safe_text(value: str, limit: Optional[int] = 400) -> str:
@@ -36,6 +40,155 @@ def _safe_value(value):
     return value
 
 
+def new_run(mode, schedules, findings, as_of_date, model):
+    return {
+        "run_id": str(uuid4()), "mode": mode, "analysis_date": as_of_date.isoformat(),
+        "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
+        "status": "running", "projects": [{"version_id": s.version_id, "name": s.name} for s in schedules],
+        "management_result": None,
+        "control_findings": {s.version_id: [asdict(f) for f in findings.get(s.version_id, [])] for s in schedules},
+        "metrics": {"llm_calls": 0, "rag_calls": 0, "input_tokens": None, "output_tokens": None,
+                    "total_tokens": None, "model": model, "duration_seconds": None,
+                    "token_scope": "LLM responses only; embedding tokens are not included"},
+        "technical_events": [], "semantic_events": [],
+    }
+
+
+def record_usage(metrics, response, *, first_call=True):
+    usage = getattr(response, "usage", None)
+    for key in ("input_tokens", "output_tokens", "total_tokens"):
+        value = getattr(usage, key, None)
+        if type(value) is not int or value < 0:
+            metrics[key] = None
+        elif first_call or metrics[key] is not None:
+            metrics[key] = (metrics[key] or 0) + value
+
+
+def save_run(data, directory):
+    data["finished_at"] = datetime.now(timezone.utc).isoformat()
+    data["metrics"]["duration_seconds"] = (
+        datetime.fromisoformat(data["finished_at"]) - datetime.fromisoformat(data["started_at"])
+    ).total_seconds()
+    # ISO serialization also preserves all deterministic finding fields without recalculation.
+    data = json.loads(json.dumps(_safe_value(data), ensure_ascii=False,
+                                 default=lambda value: value.isoformat()))
+    directory = Path(directory)
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / (data["run_id"] + ".json")
+    temporary = path.with_suffix(".json.tmp")
+    try:
+        with temporary.open("w", encoding="utf-8") as file:
+            file.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+            file.flush()
+            os.fsync(file.fileno())
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return data
+
+
+def load_run(path: Path) -> dict:
+    """Read only the current archive format, without source data or API access."""
+    def unique_object(pairs):
+        value = {}
+        for key, child in pairs:
+            if key in value:
+                raise ValueError("Duplicate archive field")
+            value[key] = child
+        return value
+
+    try:
+        data = json.loads(Path(path).read_text(encoding="utf-8"), object_pairs_hook=unique_object)
+        expected = {"run_id", "mode", "analysis_date", "started_at", "finished_at", "status",
+                    "projects", "management_result", "control_findings", "metrics",
+                    "technical_events", "semantic_events"}
+        if not isinstance(data, dict) or set(data) != expected:
+            raise ValueError("Unsupported archive format")
+        UUID(data["run_id"])
+        if Path(path).stem != data["run_id"] or data["mode"] not in ("manual", "agent"):
+            raise ValueError("Invalid run identity")
+        date.fromisoformat(data["analysis_date"])
+        for key in ("started_at", "finished_at"):
+            check_utc(data[key])
+        if datetime.fromisoformat(data["finished_at"]) < datetime.fromisoformat(data["started_at"]):
+            raise ValueError("Invalid run interval")
+        if data["status"] not in ("completed", "failed", "incomplete"):
+            raise ValueError("Invalid run status")
+        if not isinstance(data["projects"], list) or not data["projects"]:
+            raise ValueError("Missing projects")
+        for project in data["projects"]:
+            if set(project) != {"version_id", "name"} or any(
+                not isinstance(project[k], str) or not project[k].strip() for k in project
+            ):
+                raise ValueError("Invalid project metadata")
+        versions = [p["version_id"] for p in data["projects"]]
+        if len(set(versions)) != len(versions):
+            raise ValueError("Duplicate project metadata")
+        if data["status"] == "completed":
+            validate_saved_result(data["management_result"])
+            if [{"version_id": p["version_id"], "name": p["name"]}
+                for p in data["management_result"]["projects"]] != data["projects"]:
+                raise ValueError("Result does not match run projects")
+        elif data["management_result"] is not None:
+            raise ValueError("Unsuccessful run must not publish management conclusions")
+        if not isinstance(data["control_findings"], dict) or set(data["control_findings"]) != set(versions):
+            raise ValueError("Invalid findings scope")
+        finding_fields = {field.name for field in fields(ControlFinding)}
+        for findings in data["control_findings"].values():
+            if not isinstance(findings, list):
+                raise ValueError("Invalid findings")
+            for finding in findings:
+                if not isinstance(finding, dict) or set(finding) != finding_fields:
+                    raise ValueError("Invalid finding fields")
+                if not all(isinstance(finding[k], str) for k in ("rule_id", "item_id", "type", "message")):
+                    raise ValueError("Invalid finding identity")
+                for key in ("code", "name", "status"):
+                    if finding[key] is not None and not isinstance(finding[key], str):
+                        raise ValueError("Invalid finding text")
+                if finding["finish"] is not None:
+                    check_utc(finding["finish"])
+                if type(finding["progress"]) not in (int, float) or not math.isfinite(finding["progress"]):
+                    raise ValueError("Invalid finding progress")
+                if finding["days_overdue"] is not None and type(finding["days_overdue"]) is not int:
+                    raise ValueError("Invalid finding delay")
+        metrics = data["metrics"]
+        if set(metrics) != {"llm_calls", "rag_calls", "input_tokens", "output_tokens", "total_tokens",
+                            "model", "duration_seconds", "token_scope"}:
+            raise ValueError("Invalid metrics")
+        for key in ("llm_calls", "rag_calls", "input_tokens", "output_tokens", "total_tokens"):
+            value = metrics[key]
+            if value is None and key.endswith("tokens"):
+                continue
+            if type(value) is not int or value < 0:
+                raise ValueError("Invalid count")
+        if not isinstance(metrics["model"], str) or not isinstance(metrics["token_scope"], str):
+            raise ValueError("Missing metric context")
+        duration = metrics["duration_seconds"]
+        if type(duration) not in (int, float) or not math.isfinite(duration) or duration < 0:
+            raise ValueError("Invalid duration")
+        for key in ("technical_events", "semantic_events"):
+            if not isinstance(data[key], list) or any(not isinstance(e, dict) for e in data[key]):
+                raise ValueError("Invalid events")
+        return data
+    except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError, RecursionError):
+        raise ValueError("Файл анализа повреждён или имеет неподдерживаемый формат.") from None
+
+
+def list_runs(directory: Path) -> tuple[list[dict], list[str]]:
+    runs, errors = [], []
+    try:
+        paths = list(Path(directory).glob("*.json"))
+    except OSError:
+        return [], ["Не удалось прочитать каталог архива."]
+    for path in paths:
+        try:
+            runs.append(load_run(path))
+        except ValueError:
+            errors.append(path.name)
+    runs.sort(key=lambda run: datetime.fromisoformat(run["started_at"]), reverse=True)
+    return runs, errors
+
+
 class RunTrace:
     """One event stream for JSON and optional terminal logging."""
 
@@ -43,6 +196,7 @@ class RunTrace:
         self, as_of_date: date, schedule_count: int, finding_count: int,
         directory: Path, terminal_output: bool,
         analysis_request: Optional[str] = None,
+        schedules=(), findings=None, model=None,
     ):
         self.directory = Path(directory)
         self.data = {
@@ -51,10 +205,12 @@ class RunTrace:
             "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
             "schedule_count": schedule_count, "finding_count": finding_count,
             "llm_calls": 0, "rag_calls": 0,
-            "token_usage": {"input_tokens": 0, "output_tokens": 0, "total_tokens": 0},
+            "token_usage": {"input_tokens": None, "output_tokens": None, "total_tokens": None},
             "management_result": None, "technical_events": [], "semantic_events": [],
-            "final_answer": "", "status": "running",
+            "status": "running",
         }
+        self.inputs = new_run("agent", schedules, findings or {}, as_of_date, model)
+        self.inputs.update({key: self.data[key] for key in ("run_id", "started_at")})
         self.logger = logging.Logger("project_agent_run", level=logging.INFO)
         self.logger.propagate = False
         if terminal_output:
@@ -93,21 +249,17 @@ class RunTrace:
     def finish(self, status: str, management_result: Optional[dict] = None) -> dict:
         self.data["status"] = status
         self.data["management_result"] = _safe_value(management_result)
-        self.data["final_answer"] = render_result(self.data["management_result"]) if management_result else ""
         self.data["finished_at"] = datetime.now(timezone.utc).isoformat()
         step = self.data["llm_calls"]
         self.record("technical", step, "run_finished", status=status)
         self.record("semantic", step, "analysis_finished",
                     description=f"Агентный запуск завершён со статусом {status}.")
-        self.directory.mkdir(parents=True, exist_ok=True)
-        path = self.directory / (self.data["run_id"] + ".json")
-        temporary = path.with_suffix(".json.tmp")
-        try:
-            temporary.write_text(
-                json.dumps(self.data, ensure_ascii=False, separators=(",", ":")), encoding="utf-8"
-            )
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-        self.logger.info("[TRACE] Saved: %s", path.name)
-        return self.data
+        saved = self.inputs
+        saved.update({key: self.data[key] for key in (
+            "status", "management_result", "technical_events", "semantic_events"
+        )})
+        saved["metrics"].update(llm_calls=self.data["llm_calls"], rag_calls=self.data["rag_calls"],
+                                **self.data["token_usage"])
+        result = save_run(saved, self.directory)
+        self.logger.info("[TRACE] Saved: %s.json", result["run_id"])
+        return result

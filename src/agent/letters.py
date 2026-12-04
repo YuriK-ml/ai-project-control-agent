@@ -4,8 +4,7 @@ from dataclasses import asdict
 from datetime import date
 from typing import Sequence, TypedDict
 
-from src.agent.analyzer import MODEL, SECTION_FIELDS
-from src.agent.model import ProjectAnalysis
+from src.agent.analyzer import MODEL
 from src.canonical.model import ProjectSchedule
 from src.workflows.model import ControlFinding
 
@@ -47,7 +46,7 @@ Return valid JSON only, matching the supplied schema.
 def generate_letters(
     schedules: Sequence[ProjectSchedule],
     findings: dict[str, list[ControlFinding]],
-    analysis: ProjectAnalysis,
+    analysis: dict,
     as_of_date: date,
 ) -> list[ProjectLetter]:
     versions = [schedule.version_id for schedule in schedules]
@@ -55,24 +54,14 @@ def generate_letters(
         raise ValueError("Для писем нужен непустой набор уникальных версий графиков.")
     projects = []
     for schedule in schedules:
-        project_analysis = {}
+        project_analysis = next(p for p in analysis["projects"] if p["version_id"] == schedule.version_id)
         item_ids = {finding.item_id for finding in findings[schedule.version_id]}
-        for section in SECTION_FIELDS:
-            # Shared observations can contain another project's facts in free text.
-            # Only project-specific observations are safe inputs for a separate letter.
-            entries = [
-                entry for entry in getattr(analysis, section)
-                if entry["references"] and all(
-                    reference["version_id"] == schedule.version_id
-                    for reference in entry["references"]
-                )
-            ]
-            project_analysis[section] = entries
-            item_ids.update(
-                reference["item_id"]
-                for entry in entries for reference in entry["references"]
-                if reference["item_id"] is not None
-            )
+        item_ids.update(
+            reference["item_id"] for issue in project_analysis["issues"]
+            for reference in issue["references"] if reference["item_id"] is not None
+        )
+        if any(r["version_id"] != schedule.version_id for issue in project_analysis["issues"] for r in issue["references"]):
+            raise ValueError("Letters require project-scoped issues")
         projects.append({
             "version_id": schedule.version_id,
             "name": schedule.name,

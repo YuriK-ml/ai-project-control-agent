@@ -6,20 +6,12 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from src.adapters.planr.adapter import SCHEDULE_NAMES, load_project_schedule, load_schedule_names
-from src.agent.analyzer import SECTION_FIELDS, analyze_project
-from src.agent.model import format_references
+from src.agent.analyzer import analyze_project
 from src.agent.letters import generate_letters
 from src.agent.runner import run_agent
 from src.agent.result import replace_version_ids
+from src.agent.trace import list_runs
 from src.workflows.schedule_actuality import check_schedule_actuality
-
-
-SECTION_LABELS = {
-    "attention_required": "Требует внимания",
-    "analysis": "Анализ",
-    "missing_information": "Недостающая информация",
-    "recommended_checks": "Рекомендуемые проверки",
-}
 
 
 def render_knowledge_base(project_root: Path) -> None:
@@ -105,264 +97,151 @@ def prepare_schedule_data(fixtures: Path, schedule_keys: list[str], as_of_date: 
     return schedules, findings
 
 
+def render_management_result(result: dict) -> None:
+    """The same presentation for current manual/agent results and saved reports."""
+    projects = result["projects"]
+    st.header("Управленческий отчёт")
+    st.markdown(replace_version_ids(result["summary"], projects))
+    if result["overall_actions"]:
+        st.subheader("Общие управленческие действия")
+        for action in result["overall_actions"]:
+            st.markdown(replace_version_ids(action, projects))
+    statuses = {"attention_required": "Требует внимания", "no_significant_issues": "Значимых проблем не выявлено",
+                "insufficient_data": "Недостаточно данных"}
+    priorities = {"high": "Высокий", "medium": "Средний", "low": "Низкий"}
+    for project in projects:
+        st.subheader(project["name"])
+        st.caption(statuses[project["status"]] + " · Оценка UTC: " + project["assessed_at"])
+        st.markdown(replace_version_ids(project["assessment"], projects))
+        for issue in sorted(project["issues"], key=lambda issue: list(priorities).index(issue["priority"])):
+            st.subheader(issue["title"])
+            st.caption("Приоритет: " + priorities[issue["priority"]])
+            codes = list(dict.fromkeys(r["code"] or "без кода" for r in issue["references"] if r["item_id"] is not None))
+            if codes:
+                st.caption("Работы " + ", ".join(codes))
+            st.text("Подтверждённые факты")
+            for fact in issue["facts"]:
+                st.markdown(replace_version_ids(fact, projects))
+            for label, field in (("Управленческая оценка", "management_assessment"),
+                                 ("Обоснование приоритета", "priority_reason"),
+                                 ("Неопределённость", "uncertainty"),
+                                 ("Рекомендуемое действие", "recommended_action")):
+                if issue[field]:
+                    st.text(label)
+                    st.markdown(replace_version_ids(issue[field], projects))
+            for source in issue["normative_sources"]:
+                st.caption(source["source"] + (" — пункт " + source["clause"] if source["clause"] else ""))
+
+
+def render_analysis_run(run: dict) -> None:
+    st.caption(f"Запуск: {run['run_id']} · {run['mode']} · Дата анализа: {run['analysis_date']}")
+    if run["status"] != "completed":
+        st.warning("Анализ не завершён успешно. Управленческий результат отсутствует.")
+        return
+    render_management_result(run["management_result"])
+
+
+def render_archive(directory: Path) -> None:
+    st.header("Архив анализов")
+    runs, errors = list_runs(directory)
+    for error in errors:
+        st.warning("Не удалось открыть файл архива: " + error)
+    if not runs:
+        st.info("Сохранённых анализов пока нет.")
+        return
+    by_id = {run["run_id"]: run for run in runs}
+
+    def label(run_id):
+        run = by_id[run_id]
+        mode = "Ручной" if run["mode"] == "manual" else "Агентный"
+        return f"{run['started_at']} · {mode} · " + "; ".join(p["name"] for p in run["projects"])
+
+    selected = st.selectbox("Сохранённый анализ", list(by_id), format_func=label)
+    render_analysis_run(by_id[selected])
+
+
 def main() -> None:
     project_root = Path(__file__).resolve().parent
     load_dotenv(project_root / ".env")
     fixtures = project_root / "data/fixtures/planr"
-
     st.set_page_config(page_title="AI Project Control Agent")
     st.title("AI Project Control Agent")
     st.caption("Интеллектуальный контроль исполнения проекта")
     st.image(str(project_root / "assets/project_control_hero.png"), width="stretch")
+    view = st.radio("Просмотр", ("Новый анализ", "Архив анализов"), horizontal=True)
+    if view == "Архив анализов":
+        render_archive(project_root / "data/analysis_runs")
+        return
     render_knowledge_base(project_root)
     if not any((fixtures / key).is_dir() for key in SCHEDULE_NAMES):
         st.info("Графики в data/fixtures/planr не найдены.")
         return
-
     if "schedule_names" not in st.session_state:
         st.session_state["schedule_names"] = load_schedule_names(fixtures)
-    schedule_names = st.session_state["schedule_names"]
-    schedule_keys = st.multiselect(
-        "Графики", list(schedule_names), default=["schedule_01"],
-        format_func=schedule_names.__getitem__,
-    )
-    as_of_date = st.date_input("Дата анализа", value=date.today())
-    analysis_request = st.text_area(
-        "Задача для анализа (необязательно)", value="", max_chars=2000,
-        placeholder=(
-            "Например: проверь отклонения целевых сроков выбранного проекта "
-            "и применимые требования корпоративных регламентов."
-        ),
-    ).strip()
-    manual_column, agent_column = st.columns(2)
-    with manual_column:
+    names = st.session_state["schedule_names"]
+    keys = st.multiselect("Графики", list(names), default=["schedule_01"], format_func=names.__getitem__)
+    day = st.date_input("Дата анализа", value=date.today())
+    request = st.text_area("Задача для анализа (необязательно)", value="", max_chars=2000).strip()
+    manual, agent = st.columns(2)
+    with manual:
         st.subheader("Ручной анализ")
-        st.caption("Обязательные проверки и единый AI-отчёт с возможностью подготовки писем.")
-        use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=False)
-        run_analysis = st.button("Провести анализ", type="primary", disabled=not schedule_keys)
-    with agent_column:
+        use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=True)
+        start_manual = st.button("Провести анализ", type="primary", disabled=not keys)
+    with agent:
         st.subheader("Агентный контроль")
         st.caption("LLM самостоятельно выбирает инструменты. Максимум 8 обращений к LLM.")
-        terminal_output = st.checkbox("Выводить трассу в терминал", value=True)
-        run_experimental = st.button("Агентный контроль (экспериментальный)", disabled=not schedule_keys)
-
-    selection = (tuple(sorted(schedule_keys)), as_of_date, use_rag, analysis_request)
-    saved = st.session_state.get("project_analysis")
-    if saved is not None and saved["selection"] != selection:
-        st.session_state.pop("project_analysis", None)
-        st.session_state.pop("project_letters", None)
-    if run_analysis:
-        st.session_state["active_mode"] = "manual"
-    elif run_experimental:
-        st.session_state["active_mode"] = "agent"
-    agent_selection = (tuple(sorted(schedule_keys)), as_of_date, analysis_request)
-    saved_agent = st.session_state.get("agent_run")
-    if saved_agent is not None and saved_agent["selection"] != agent_selection:
-        st.session_state.pop("agent_run", None)
-    if not schedule_keys:
+        terminal = st.checkbox("Выводить трассу в терминал", value=True)
+        start_agent = st.button("Агентный контроль (экспериментальный)", disabled=not keys)
+    selection = (tuple(sorted(keys)), day, use_rag, request)
+    agent_selection = (tuple(sorted(keys)), day, request)
+    for state, current in (("project_analysis", selection), ("agent_run", agent_selection)):
+        saved = st.session_state.get(state)
+        if saved is not None and saved["selection"] != current:
+            st.session_state.pop(state, None)
+            if state == "project_analysis":
+                st.session_state.pop("project_letters", None)
+    if not keys:
         return
-
-    if run_experimental:
-        st.session_state.pop("agent_run", None)
+    if start_manual or start_agent:
+        mode = "manual" if start_manual else "agent"
+        st.session_state["active_mode"] = mode
+        state = "project_analysis" if start_manual else "agent_run"
+        st.session_state.pop(state, None)
+        if start_manual:
+            st.session_state.pop("project_letters", None)
         try:
-            with st.spinner("Выполняется экспериментальный агентный контроль..."):
-                agent_schedules, agent_findings = prepare_schedule_data(
-                    fixtures, schedule_keys, as_of_date
-                )
-                result = run_agent(
-                    agent_schedules, agent_findings, as_of_date, terminal_output=terminal_output,
-                    analysis_request=analysis_request
-                )
-            st.session_state["agent_run"] = {
-                "selection": agent_selection, "result": result,
-            }
-        except Exception:
-            st.error("Не удалось выполнить агентный контроль или сохранить его трассу.")
-
-    saved_agent = st.session_state.get("agent_run")
-    if st.session_state.get("active_mode") == "agent":
-        if saved_agent is None:
-            return
-        result = saved_agent["result"]
-        st.header("Агентный контроль — экспериментальный")
-        st.caption("LLM самостоятельно выбирает обращения к регламентам. Максимум 8 обращений к LLM.")
-        st.caption(f"Идентификатор запуска: {result['run_id']}")
-        st.text(
-            f"Графиков: {result['schedule_count']}. "
-            f"Базовых отклонений: {result['finding_count']}. "
-            f"Обращений к LLM: {result['llm_calls']}."
-            f" Обращений к RAG: {result.get('rag_calls', 0)}."
-            f" Токенов: {result.get('token_usage', {}).get('total_tokens', 0)}."
-        )
-        if result["status"] == "completed":
-            st.success("Агентный запуск завершён.")
-        elif result["status"] == "incomplete":
-            st.warning("Агентный анализ не завершён. Подробности сохранены в трассе.")
-        else:
-            st.error("Агентный запуск завершился ошибкой. Подробности сохранены в трассе.")
-        management = result.get("management_result")
-        if management:
-            names = {p["version_id"]: p["name"] for p in management["projects"]}
-            st.caption("Графики: " + "; ".join(names.values()))
-            st.markdown(replace_version_ids(management["summary"], management["projects"]))
-            priorities = {"high": "Высокий", "medium": "Средний", "low": "Низкий"}
-            for issue in sorted(management["issues"], key=lambda issue: list(priorities).index(issue["priority"])):
-                st.subheader(issue["title"])
-                st.text("Приоритет: " + priorities[issue["priority"]])
-                for version, name in names.items():
-                    references = [r for r in issue["references"] if r["version_id"] == version]
-                    if references:
-                        codes = list(dict.fromkeys(r["code"] for r in references if r["code"] is not None))
-                        st.caption(name + (" — работы " + ", ".join(codes) if codes else ""))
-                st.text("Факты")
-                for fact in issue["facts"]:
-                    st.markdown(fact)
-                for label, field in (
-                    ("Управленческая оценка", "management_assessment"),
-                    ("Обоснование приоритета", "priority_reason"),
-                    ("Неопределённость", "uncertainty"),
-                    ("Рекомендуемое действие", "recommended_action"),
-                ):
-                    if issue[field]:
-                        st.text(label)
-                        st.markdown(issue[field])
-                for source in issue["normative_sources"]:
-                    st.caption(source["source"] + (" — пункт " + source["clause"] if source["clause"] else ""))
-        with st.expander("Ход работы агента", expanded=False):
-            st.subheader("Технический журнал")
-            for event in result["technical_events"]:
-                st.text(f"Шаг {event['step']}: {event['event']} — {event.get('status', '')}")
-                if event["event"] == "tool_result":
-                    st.caption(f"{event['tool']}; фрагментов: {event['fragment_count']}")
-            st.subheader("Смысловой журнал")
-            for event in result["semantic_events"]:
-                if event["event"] == "management_conclusion":
-                    continue
-                if event["event"] == "issue_identified":
-                    st.text(f"Шаг {event['step']}. {event['title']} — {event['priority']}")
+            with st.spinner("Выполняется анализ..."):
+                schedules, findings = prepare_schedule_data(fixtures, keys, day)
+                if start_manual:
+                    run = analyze_project(schedules, findings, day, use_rag=use_rag, analysis_request=request)
                 else:
-                    st.text(f"Шаг {event['step']}. {event.get('description', event['event'])}")
-                for field in ("analysis_request", "query"):
-                    if event.get(field):
-                        st.text(event[field])
-                if event.get("sources"):
-                    st.caption(", ".join(event["sources"]))
+                    run = run_agent(schedules, findings, day, terminal_output=terminal, analysis_request=request)
+            st.session_state[state] = {"selection": selection if start_manual else agent_selection,
+                                       "result": run, "schedules": schedules, "findings": findings}
+        except Exception as error:
+            st.error(str(error) if isinstance(error, (ValueError, RuntimeError)) else "Анализ или сохранение не выполнены.")
+            return
+    mode = st.session_state.get("active_mode", "manual")
+    saved = st.session_state.get("project_analysis" if mode == "manual" else "agent_run")
+    if saved is None:
         return
-
-    if run_analysis:
-        st.session_state.pop("project_analysis", None)
-        st.session_state.pop("project_letters", None)
-        with st.spinner("Выполняется контроль проекта..."):
-            try:
-                schedules, findings = prepare_schedule_data(fixtures, schedule_keys, as_of_date)
-            except ValueError as error:
-                st.error(str(error))
-                return
-            except (OSError, KeyError, TypeError):
-                st.error("Не удалось прочитать или обработать данные выбранного графика.")
-                return
-
-            render_control_results(schedules, findings)
-
-            st.header("AI-анализ проекта")
-            if not os.environ.get("OPENAI_API_KEY"):
-                st.error("Укажите OPENAI_API_KEY в файле .env в корне проекта.")
-                return
-            normative_context = None
-            if use_rag:
-                try:
-                    from src.rag.index import VectorIndex
-                    from src.rag.search import search
-
-                    query = (
-                        "Требования корпоративных регламентов к контролю исполнения проекта: "
-                        "базовые и целевые сроки, актуальные сроки, контрольные события и вехи, "
-                        "зависимости работ, фактическое выполнение и актуализация графика."
-                    )
-                    rules = {
-                        finding.rule_id for entries in findings.values() for finding in entries
-                    }
-                    if "OVERDUE_INCOMPLETE" in rules:
-                        query += " Незавершённые работы с истёкшим сроком и действия при отклонении сроков."
-                    if "STATUS_PROGRESS_MISMATCH" in rules:
-                        query += " Согласованность статуса завершения и процента выполнения работ."
-                    if analysis_request:
-                        query += " Задача пользователя: " + analysis_request
-                    fragments = search(VectorIndex(project_root / "data/chroma_db"), query, top_k=3)
-                    if not fragments or any(
-                        not fragment["text"].strip() or not fragment["source"].strip()
-                        for fragment in fragments
-                    ):
-                        raise ValueError("Нормативные фрагменты не найдены.")
-                    normative_context = "\n\n".join(
-                        f"Источник: {fragment['source']}\n{fragment['text']}"
-                        for fragment in fragments
-                    )
-                except Exception:
-                    st.error(
-                        "Анализ с RAG невозможен: нормативная база недоступна или поиск завершился ошибкой. "
-                        "Проверьте наличие непустого индекса и доступ к OpenAI Embeddings."
-                    )
-                    return
-            try:
-                analysis = analyze_project(
-                    schedules, findings, as_of_date, normative_context=normative_context,
-                    analysis_request=analysis_request
-                )
-            except RuntimeError as error:
-                st.error(str(error))
-                return
-            except Exception:
-                st.error("Не удалось выполнить AI-анализ. Проверьте настройки OpenAI и повторите запуск.")
-                return
-
-        st.session_state["project_analysis"] = {
-            "selection": selection,
-            "schedules": schedules,
-            "findings": findings,
-            "analysis": analysis,
-        }
-    else:
-        saved = st.session_state.get("project_analysis")
-        if saved is None:
-            return
-        schedules = saved["schedules"]
-        findings = saved["findings"]
-        analysis = saved["analysis"]
-        render_control_results(schedules, findings)
-        st.header("AI-анализ проекта")
-
-    for section, label in SECTION_LABELS.items():
-        entries = getattr(analysis, section)
-        if entries:
-            st.subheader(label)
-            for entry in entries:
-                if len(schedules) == 1:
-                    references = entry["references"]
-                    if all(reference["item_id"] is not None for reference in references):
-                        codes = ", ".join(reference["code"] or "без кода" for reference in references)
-                        st.text("Работы " + codes)
-                else:
-                    st.text(format_references(entry["references"], schedules))
-                st.text(entry[SECTION_FIELDS[section]])
-
+    render_analysis_run(saved["result"])
+    if mode != "manual" or saved["result"]["status"] != "completed":
+        return
     st.header("Подготовленные письма")
     if st.button("Подготовить письма"):
         st.session_state.pop("project_letters", None)
         try:
             with st.spinner("Подготавливаются черновики писем..."):
                 st.session_state["project_letters"] = generate_letters(
-                    schedules, findings, analysis, as_of_date
+                    saved["schedules"], saved["findings"], saved["result"]["management_result"], day
                 )
         except Exception:
             st.error("Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку.")
-    names_by_version = {schedule.version_id: schedule.name for schedule in schedules}
+    names_by_version = {s.version_id: s.name for s in saved["schedules"]}
     for letter in st.session_state.get("project_letters", []):
         st.subheader(names_by_version[letter["version_id"]])
-        st.code(
-            f"Тема: {letter['subject']}\n\n{letter['body']}",
-            language=None, wrap_lines=True,
-        )
+        st.code(f"Тема: {letter['subject']}\n\n{letter['body']}", language=None, wrap_lines=True)
 
 
 if __name__ == "__main__":

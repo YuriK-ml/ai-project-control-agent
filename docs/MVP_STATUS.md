@@ -1,6 +1,6 @@
 # MVP Status
 
-**Status as of 2026-11-30.** This page describes code published in the repository, not all changes that may exist only in a local working copy. Product motto: **Keep your PMIS. Add AI-powered project control.**
+**Status as of 2026-12-05.** This page describes the current repository checkout; local commits may await publication to GitHub. Product motto: **Keep your PMIS. Add AI-powered project control.**
 
 ## Implemented in this repository
 
@@ -12,13 +12,14 @@
 | Deterministic controls | Overdue incomplete work; completed status inconsistent with progress |
 | **Project Agent loop** | Responses API with model-selected tool calls, bounded by 8 model and 3 RAG calls |
 | Agent tool | Read-only `search_regulations` search with up to three excerpts per invocation |
-| **Management result** | Validated `summary` and structured `issues[]` with facts, priorities, uncertainty, recommendations and references |
-| **Trace** | Run ID, counts, tokens, technical/semantic events and JSON in `data/agent_runs/` |
-| Manual AI analysis | A separate one-request report with four established sections |
-| Manual RAG mode | User-enabled retrieval of three regulatory snippets for the manual report |
+| **Management result** | Shared `summary`, `overall_actions`, per-project status/assessment and structured `projects[].issues[]` with facts, priorities, uncertainty, recommendations and references |
+| **Trace** | Run ID, counts, tokens, technical/semantic events and JSON in `data/analysis_runs/` for both modes |
+| Manual AI analysis | A one-request analysis using the shared management result contract |
+| Manual RAG mode | User-controlled retrieval of three regulatory snippets, enabled by default |
 | Corporate knowledge base | Approved DOCX ingestion, persistent local ChromaDB, embeddings and test search |
 | Letters | User-triggered separate Russian drafts from the saved **manual** report, without delivery |
 | Interfaces | Streamlit supports both modes; existing CLI remains manual-only |
+| Archive | Saved reports open without source fixtures, API keys or new model/retrieval calls; invalid files are isolated |
 | Tests | Automated tests for adapters, schedules, RAG, agent logic, trace, references, letters and UI behavior |
 
 There is **one working Project Agent**, not distinct Program/Portfolio/PMO agents. Calling the agent on multiple selected schedules does not by itself implement cross-project dependencies.

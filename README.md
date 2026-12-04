@@ -14,8 +14,8 @@ The working MVP includes a **tool-using Project Agent** built with the OpenAI Re
 - Review one or several schedules on a common analysis date, optionally guided by a user's analysis request.
 - **Agent control:** run a bounded LLM/tool loop; the model decides whether and when to call `search_regulations` rather than requiring the user to enable RAG for this mode.
 - Return a validated management result with a schedule-level summary and structured issues: evidence, management assessment, priority and rationale, uncertainty, proposed action, and supported regulatory references.
-- Persist per-run JSON traces with a run ID, tool and model events, tokens, status and structured findings under `data/agent_runs/`.
-- **Manual analysis (legacy mode):** produce a four-section joint AI report, optionally include user-enabled regulatory retrieval, then prepare separate Russian email drafts on demand. Drafts are for review/copying, not delivery.
+- Persist per-run JSON traces with a run ID, tool and model events, tokens, status and structured findings under `data/analysis_runs/`.
+- **Manual analysis:** produce the same project-scoped management result with one LLM request, optionally include user-enabled regulatory retrieval, then prepare separate Russian email drafts on demand. Drafts are for review/copying, not delivery.
 - Build and query a locally persisted corporate DOCX knowledge base using OpenAI embeddings and ChromaDB.
 
 The current agent toolset contains **one read-only tool**, `search_regulations`. Additional checks, asking participants for information, approval workflows, sending messages and writing to PMIS are **not implemented**. Cross-schedule dependencies and shared-resource impact are not yet validated as end-to-end analytical functions.
@@ -32,9 +32,9 @@ Local PLAN-R JSON exports
                   Responses API loop                      One AI request
                   LLM chooses RAG tool                    User chooses RAG
                          |                                      |
-             Validated summary + issues                Four-section report
+             Shared management result                 Shared management result
                          |                                      |
-             Run JSON + event trace                   Optional draft letters
+             Run JSON + event trace                   Run JSON + optional drafts
                          |                                      |
                     Human review                           Human review
 
@@ -51,7 +51,7 @@ Approved DOCX -> ChromaDB index -> search_regulations (agent)
 | Agent loop and tool dispatch | `src/agent/runner.py`, `src/agent/tools.py` |
 | Management result schema and validation | `src/agent/result.py` |
 | Run trace and JSON persistence | `src/agent/trace.py` |
-| Legacy manual analysis and letter drafts | `src/agent/analyzer.py`, `src/agent/letters.py` |
+| Manual analysis and letter drafts | `src/agent/analyzer.py`, `src/agent/letters.py` |
 | Corporate RAG | `src/rag/` |
 | Streamlit interface / existing CLI | `streamlit_app.py` / `app.py` |
 
@@ -86,7 +86,7 @@ data/
   documents/
     approved-regulation.docx
   chroma_db/
-  agent_runs/
+  analysis_runs/
 ```
 
 The current UI knows the three configured schedule directories (`schedule_01`–`schedule_03`). Each dataset must include nonempty relations with exactly one distinct `versionId`. Schedule names are resolved via EPS. The canonical model can accept multiple schedules, but unbounded scale is not established: large inputs may exceed model context or cost limits. PLAN-R data are currently loaded from local JSON exports, not by a verified live synchronization service.
@@ -99,24 +99,41 @@ Both modes share schedule selection, the analysis date and an optional instructi
 
 1. Select one or more schedules and specify the analysis request if useful.
 2. Click **«Агентный контроль (экспериментальный)»**. No manual RAG toggle is needed for this mode.
-3. Inspect the summary, prioritized issues and the run journal. Results are also written to `data/agent_runs/<run_id>.json`.
+3. Inspect the summary, overall actions and each project’s assessment and prioritized issues. Diagnostics remain in the saved JSON. Results are also written to `data/analysis_runs/<run_id>.json`.
 4. The model decides if a focused regulatory search is warranted. No search is also a valid outcome.
 
 The implementation caps runs at **8 LLM requests** and **3 regulatory searches**; these are safety/expense limits, not target counts. Regulatory search failures can be reported and the agent can continue with available evidence. The current agent produces recommendations; it does not execute them.
 
 **Manual analysis — «Провести анализ»**
 
-1. Select schedules and date; optionally enable **«Использовать RAG (корпоративные регламенты)»**.
-2. Click **«Провести анализ»** and review the four sections: `attention_required`, `analysis`, `missing_information` and `recommended_checks`.
+1. Select schedules and date; **«Использовать RAG (корпоративные регламенты)»** is enabled by default and can be disabled for debugging.
+2. Click **«Провести анализ»** and review the unified result: `summary`, `overall_actions` and `projects[]`.
 3. Optionally click **«Подготовить письма»** to generate separate drafts from the saved manual analysis. Check wording before copying or sending outside the application.
 
 Manual RAG retrieval is user-controlled and blocks that analysis when required evidence cannot be obtained. Letter generation **does not** run in the agent-mode result path.
+
+### Saved analysis archive
+
+Switch **«Просмотр»** to **«Архив анализов»** and select a saved run (newest first).
+The archive renders the same complete management report without model/retrieval calls or
+reading schedule exports. Neither source fixtures nor an API key are needed for viewing.
+Invalid files are reported individually; other reports remain accessible. Letters can only
+be drafted from the current manual workflow, never from archived reports.
+
+Each new manual or agent analysis writes one atomic JSON file in `data/analysis_runs/`.
+It contains run metadata, selected project identities, the shared `management_result`,
+`control_findings` grouped by version, measured metrics and applicable events. Project
+`name` and UTC `assessed_at`, and issue UTC `observed_at`, are added by Python.
+`analysis_date` is the schedule evaluation date, separate from execution timestamps.
+Unknown token counts are `null`; measured totals cover LLM responses only and exclude
+unavailable embedding usage. No duplicate `final_answer` or full input schedules/documents
+are persisted. Old `data/agent_runs/` files are left untouched and are not opened or migrated.
 
 The knowledge-base panel **«База знаний (RAG)»** offers separate DOCX indexing and test search. Indexing is explicit; the index persists across application restarts.
 
 ## CLI and tests
 
-The existing CLI retains its legacy behavior and fixed analysis date (`2026-11-14`); it is **not** a CLI entry point for `run_agent()`.
+The existing CLI uses the shared result contract and retains its fixed analysis date (`2026-11-14`); it is **not** a CLI entry point for `run_agent()`.
 
 ```powershell
 .\.venv\Scripts\python.exe app.py --schedule schedule_01

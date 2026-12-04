@@ -9,7 +9,7 @@ from src.agent.analyzer import MODEL
 from src.agent.context import build_context
 from src.agent.result import RESULT_SCHEMA, validate_result
 from src.agent.tools import TOOLS, execute_tool
-from src.agent.trace import RunTrace, safe_text
+from src.agent.trace import RunTrace, safe_text, record_usage
 from src.canonical.model import ProjectSchedule
 from src.workflows.model import ControlFinding
 
@@ -29,12 +29,13 @@ def run_agent(
 ) -> dict:
     directory = (
         Path(trace_directory) if trace_directory is not None
-        else Path(__file__).resolve().parents[2] / "data/agent_runs"
+        else Path(__file__).resolve().parents[2] / "data/analysis_runs"
     )
     trace = RunTrace(
         as_of_date, len(schedules),
         sum(len(findings.get(schedule.version_id, [])) for schedule in schedules),
         directory, terminal_output, analysis_request=analysis_request,
+        schedules=schedules, findings=findings, model=MODEL,
     )
     status, management_result = "failed", None
     step = 0
@@ -65,6 +66,7 @@ def run_agent(
                                      or trace.data["rag_calls"] >= MAX_RAG_CALLS else "auto"),
                     )
                 except Exception as error:
+                    record_usage(trace.data["token_usage"], None, first_call=step == 1)
                     trace.record(
                         "technical", step, "llm_response", status="failed",
                         error_type=type(error).__name__,
@@ -75,10 +77,9 @@ def run_agent(
                 tokens = {
                     key: getattr(usage, key)
                     for key in ("input_tokens", "output_tokens", "total_tokens")
-                    if isinstance(getattr(usage, key, None), int)
+                    if type(getattr(usage, key, None)) is int and getattr(usage, key) >= 0
                 }
-                for key, value in tokens.items():
-                    trace.data["token_usage"][key] += value
+                record_usage(trace.data["token_usage"], response, first_call=step == 1)
                 trace.record(
                     "technical", step, "llm_response", status=response.status,
                     usage=tokens, duration_ms=round((perf_counter() - started) * 1000, 2),
@@ -94,9 +95,9 @@ def run_agent(
                     management_result = validate_result(response.output_text, schedules, retrieved_fragments)
                     trace.record(
                         "semantic", step, "management_conclusion",
-                        description=f"Проверен структурированный результат: проблем {len(management_result['issues'])}.",
+                        description=f"Проверен структурированный результат: проблем {sum(len(p['issues']) for p in management_result['projects'])}.",
                     )
-                    for issue in management_result["issues"]:
+                    for issue in (issue for project in management_result["projects"] for issue in project["issues"]):
                         trace.record(
                             "semantic", step, "issue_identified", title=issue["title"],
                             priority=issue["priority"], references=issue["references"],
@@ -182,4 +183,5 @@ def run_agent(
         trace.record("technical", step, "run_error", status="failed",
                      error_type=type(error).__name__)
         status = "failed"
+        management_result = None
     return trace.finish(status, management_result)
