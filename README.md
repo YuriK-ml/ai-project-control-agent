@@ -15,10 +15,10 @@ The working MVP includes a **tool-using Project Agent** built with the OpenAI Re
 - **Agent control:** run a bounded LLM/tool loop; the model decides whether and when to call `search_regulations` rather than requiring the user to enable RAG for this mode.
 - Return a validated management result with a schedule-level summary and structured issues: evidence, management assessment, priority and rationale, uncertainty, proposed action, and supported regulatory references.
 - Persist per-run JSON traces with a run ID, tool and model events, tokens, status and structured findings under `data/analysis_runs/`.
-- **Manual analysis:** produce the same project-scoped management result with one LLM request, optionally include user-enabled regulatory retrieval, then optionally prepare project-specific drafts from that saved report. Drafts are for review/copying, not delivery.
+- **Manual analysis:** produce the same project-scoped management result with one LLM request, optionally include user-enabled regulatory retrieval, then optionally prepare project-specific drafts from that saved report. Drafts can be reviewed and sent only through an explicit human-approved SMTP action.
 - Build and query a locally persisted corporate DOCX knowledge base using OpenAI embeddings and ChromaDB.
 
-The current agent toolset contains **one read-only tool**, `search_regulations`. Additional checks, asking participants for information, approval workflows, sending messages and writing to PMIS are **not implemented**. Cross-schedule dependencies and shared-resource impact are not yet validated as end-to-end analytical functions.
+The current agent toolset contains **one read-only tool**, `search_regulations`. Additional agent tools, autonomous messaging and writing to PMIS are **not implemented**. A separate human-controlled SMTP workflow is available for saved letters. Cross-schedule dependencies and shared-resource impact are not yet validated as end-to-end analytical functions.
 
 ## Architecture at a glance
 
@@ -158,7 +158,7 @@ The implementation caps runs at **8 LLM requests** and **3 regulatory searches**
 
 1. Select schedules and date; **«Использовать RAG (корпоративные регламенты)»** is enabled by default and can be disabled for debugging.
 2. Click **«Провести анализ»** and review the unified result: `summary`, `overall_actions` and `projects[]`.
-3. Optionally click **«Подготовить письма»** to generate separate drafts from the saved analysis. Check wording before copying or sending outside the application.
+3. Optionally click **«Подготовить письма»** to generate separate drafts from the saved analysis. Choose a recipient, review/edit the message, then defer, reject or explicitly approve SMTP submission.
 
 Manual RAG retrieval is user-controlled and blocks that analysis when required evidence cannot be obtained. Letters are a separate explicit action available after either mode; the agent loop never generates them autonomously.
 
@@ -173,8 +173,53 @@ JSON alone: no source schedule exports, reanalysis or additional RAG searches. O
 project is saved in `data/analysis_letters/<run_id>.json`, separately from the immutable report.
 The draft set contains its source run ID, UTC preparation time, model, available token counts
 and letters with confirmed project names, subjects and bodies. Reopening or refreshing reads
-existing drafts without an API key or another model call; regeneration is not offered. Drafts
-remain unsent and are intended for copying and human review.
+existing drafts without an API key or another model call; regeneration is not offered. Drafts remain unchanged; human decisions and final messages are stored separately. SMTP submission requires an explicit approval click.
+
+### Human-in-the-loop letters
+
+The existing **«Письма по проектам»** section works for current manual/agent reports and
+the archive. **«Подготовить письма»** is still the only way to request AI drafts. There
+are no model or RAG calls while editing, choosing a recipient or making a decision.
+
+1. Open **«Справочник адресатов»** to view, add or edit a name and a single email. Entries
+   have stable IDs and are not associated with projects, roles or source systems.
+2. For each letter, choose its recipient explicitly and edit the subject and body.
+3. **«Отложить»** saves edits and the optional recipient for later continuation.
+4. **«Отклонить»** records a terminal no-send decision.
+5. **«Согласовать и отправить»** submits exactly the final message through SMTP SSL,
+   only when recipient, content and configuration are valid.
+
+Configure the existing local `.env` (see `.env.example`):
+
+```env
+SMTP_HOST=
+SMTP_PORT=465
+SMTP_USER=
+SMTP_PASSWORD=
+SMTP_FROM=
+```
+
+All four non-port settings are required; `SMTP_FROM` is a single sender email. The port
+is configurable. Without SMTP settings, viewing, editing, deferral and rejection still
+work. There is one To address, no CC/BCC, attachments, mass mailing or incoming mail.
+
+`data/mail_recipients.json` stores the address book. `data/letter_actions/<run_id>.json`
+stores each version's final subject/body, recipient ID/name/email snapshot, decision
+and SMTP-attempt timestamps/results. Source analysis JSON and AI draft JSON never change.
+Opening the same report in a new application session restores decisions from disk.
+Changing the directory does not rewrite an already processed recipient snapshot.
+
+States are `draft`, `deferred`, `rejected`, `sending`, `sent`, plus `send_failed` and
+`send_unknown`. `sent` means the SMTP server accepted the message, **not guaranteed
+recipient delivery**. A durable `sending` reservation is written before networking.
+Interrupted/uncertain operations require manual checking; sent and attempted letters
+cannot be resent in the application. No automatic retries or reset/retry UI is provided.
+
+Mail logic lives in ordinary `src/mail/` Python functions, with no Streamlit dependency
+or session-state persistence. They can be reused by a future authorized server caller.
+This MVP assumes trusted local use. A publicly accessible deployment must restrict
+sending to an authenticated user; server mode, authentication and scheduling are not
+implemented here. Address books, actions and `.env` are Git-ignored.
 
 Report headers show the analysis date, execution timestamps in UTC, mode, project names,
 user task and configured RAG mode. New runs preserve the exact `analysis_request` (empty
@@ -209,7 +254,7 @@ Automated tests rely on synthetic schedules, temporary documents/indexes and moc
 
 ## Limitations, data protection and next steps
 
-- This is a manually triggered, **read-only** prototype. No timed/event-driven monitoring, participant requests, approvals, action execution or follow-up verification is implemented.
+- Analysis is manually triggered and **read-only with respect to PMIS**. Reviewed letters can be explicitly submitted through SMTP. Timed/event-driven monitoring, autonomous participant requests, PMIS mutation and follow-up verification are not implemented.
 - Only within-schedule dependency interpretation has been exercised. The agent does not establish critical paths or cross-project impacts without supporting evidence.
 - The current shared `management_result.summary` is an analytical overview, not yet a comprehensive structured project-health record for higher organizational levels.
 - Strict schemas and identifier checks do not guarantee that every free-text management conclusion is factually correct. Human review remains necessary.

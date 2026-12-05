@@ -15,6 +15,9 @@ from src.agent.letters import generate_letters, load_letters
 from src.agent.runner import run_agent
 from src.agent.result import replace_version_ids
 from src.agent.trace import list_runs
+from src.mail.actions import load_actions, record_decision, approve_and_send, EDITABLE_STATES
+from src.mail.recipients import load_recipients, save_recipient
+from src.mail.smtp import smtp_settings
 from src.workflows.schedule_actuality import check_schedule_actuality
 
 
@@ -181,9 +184,100 @@ def render_letters(run: dict) -> None:
             return
     if saved is not None:
         st.caption("Подготовлены UTC: " + saved["prepared_at"])
-        for letter in saved["letters"]:
-            st.subheader(letter["name"])
+        render_letter_actions(run, saved)
+
+
+def render_recipient_directory():
+    try:
+        recipients = load_recipients()
+    except ValueError as error:
+        st.error(str(error))
+        return []
+    with st.expander("Справочник адресатов", expanded=False):
+        if recipients:
+            st.dataframe([{"ФИО": r["name"], "Email": r["email"]} for r in recipients], hide_index=True)
+        by_id = {r["id"]: r for r in recipients}
+        selected = st.selectbox("Запись справочника", [None] + list(by_id), key="mail_directory_edit",
+                                format_func=lambda key: "Новый адресат" if key is None else by_id[key]["name"])
+        current = by_id.get(selected, {"name": "", "email": ""})
+        suffix = selected or "new"
+        name = st.text_input("ФИО", value=current["name"], key="mail_directory_name_" + suffix)
+        email = st.text_input("Email", value=current["email"], key="mail_directory_email_" + suffix)
+        if st.button("Сохранить адресата", key="mail_directory_save"):
+            try:
+                save_recipient(name, email, recipient_id=selected)
+                st.rerun()
+            except (ValueError, RuntimeError, OSError):
+                st.error("Не удалось сохранить адресата. Проверьте ФИО, один email и доступность файла справочника.")
+    return recipients
+
+
+def render_letter_actions(run, drafts):
+    try:
+        actions = load_actions(run, drafts)
+    except (ValueError, RuntimeError, OSError) as error:
+        st.error(str(error))
+        return
+    recipients = render_recipient_directory()
+    by_id = {r["id"]: r for r in recipients}
+    try:
+        smtp_settings()
+        smtp_ready = True
+    except ValueError as error:
+        smtp_ready = False
+        st.info("Отправка недоступна. " + str(error) + " Просмотр и сохранение решений доступны.")
+    sources = {p["version_id"]: p.get("source_system") for p in run["projects"]}
+    names = {l["version_id"]: l["name"] for l in drafts["letters"]}
+    labels = {"draft": "Черновик", "deferred": "Отложено", "rejected": "Отклонено",
+              "sending": "Отправка начата; результат требует ручной проверки",
+              "sent": "SMTP-сервер принял письмо; доставка получателю не подтверждена",
+              "send_failed": "Ошибка SMTP. Повторная отправка не предусмотрена",
+              "send_unknown": "Результат отправки неопределён. Требуется ручная проверка; повторная отправка заблокирована"}
+    for letter in actions["letters"]:
+        version = letter["version_id"]
+        key = run["run_id"] + "_" + version
+        st.subheader(names[version])
+        st.caption("Источник: " + {"planr": "PLAN-R", "project_server": "Microsoft Project Server"}.get(sources[version], "не сохранён"))
+        st.text("Состояние: " + labels[letter["state"]])
+        if letter["decided_at"]:
+            st.caption("Решение UTC: " + letter["decided_at"])
+        if letter["state"] not in EDITABLE_STATES:
+            if letter["recipient_id"]:
+                st.text("Адресат: " + letter["recipient_name"] + " — " + letter["recipient_email"])
+            attempt = letter["send_attempt"]
+            if attempt:
+                st.caption("Попытка SMTP UTC: " + attempt["started_at"] + " · результат: " + attempt["result"])
+                if attempt["finished_at"]:
+                    st.caption("Результат зафиксирован UTC: " + attempt["finished_at"])
+                if attempt["error_type"]:
+                    st.caption("Тип ошибки: " + attempt["error_type"])
             st.code(f"Тема: {letter['subject']}\n\n{letter['body']}", language=None, wrap_lines=True)
+            continue
+        subject = st.text_input("Тема письма", value=letter["subject"], key="mail_subject_" + key)
+        body = st.text_area("Текст письма", value=letter["body"], height=240, key="mail_body_" + key)
+        options = [None] + list(by_id)
+        selected = st.selectbox("Получатель", options,
+                                index=options.index(letter["recipient_id"]) if letter["recipient_id"] in options else 0,
+                                format_func=lambda value: "Выберите адресата" if value is None else by_id[value]["name"],
+                                key="mail_recipient_" + key)
+        st.caption("Email: " + by_id[selected]["email"] if selected else "Адресат не выбран")
+        defer, reject, send = st.columns(3)
+        with defer:
+            deferred = st.button("Отложить", key="mail_defer_" + key)
+        with reject:
+            rejected = st.button("Отклонить", key="mail_reject_" + key)
+        with send:
+            approved = st.button("Согласовать и отправить", key="mail_send_" + key,
+                                 disabled=not smtp_ready or selected is None or not subject.strip() or not body.strip())
+        if deferred or rejected or approved:
+            try:
+                if approved:
+                    approve_and_send(run, drafts, version, subject, body, selected)
+                else:
+                    record_decision(run, drafts, version, subject, body, selected, "deferred" if deferred else "rejected")
+                st.rerun()
+            except (ValueError, RuntimeError, OSError):
+                st.error("Действие не завершено. Обновите просмотр и проверьте сохранённое состояние; не повторяйте отправку при неопределённом результате.")
 
 
 def render_archive(directory: Path) -> None:

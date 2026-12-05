@@ -42,6 +42,7 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
             self.letter_sets[run["run_id"]]=value
             return value
         self.letters=self.stack.enter_context(patch.object(self.ui,"generate_letters",side_effect=generate))
+        self.mail_ui=self.stack.enter_context(patch.object(self.ui,"render_letter_actions"))
         self.api=self.stack.enter_context(patch("openai.OpenAI"))
         self.search=self.stack.enter_context(patch("src.rag.search.search"))
 
@@ -53,6 +54,7 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
 
     def render(self,action=None):
         self.st.reset_mock()
+        self.mail_ui.reset_mock()
         self.st.multiselect.return_value=self.keys
         self.st.date_input.return_value=self.day
         self.st.text_area.return_value=self.request
@@ -97,7 +99,7 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         for action in (None,"Подготовить письма",None):
             self.render(action)
             self.assertNotIn("Подготовить письма",[c.args[0] for c in self.st.button.call_args_list])
-            self.st.code.assert_called_once()
+            self.mail_ui.assert_called_once_with(self.manual_run,self.letter_sets[self.manual_run["run_id"]])
         self.analyze.assert_called_once();self.assertEqual(self.load.call_count,3)
         self.letters.assert_called_once_with(self.manual_run)
         self.letter_sets.clear()

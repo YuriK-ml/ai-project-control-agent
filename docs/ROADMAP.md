@@ -14,7 +14,7 @@ Keep current reference validation and read-only operation intact; avoid unnecess
 
 ### 2. Complete one human-supervised action loop
 
-Demonstrate a complete **Detect -> Propose -> Approve -> Act -> Verify** scenario:
+Human review and SMTP submission of project letters are now implemented. Verification currently means SMTP acceptance, not recipient delivery or issue resolution. Extend evaluation toward a complete **Detect -> Propose -> Approve -> Act -> Verify** scenario:
 
 - Detect a material issue or missing status.
 - Propose one concrete and auditable follow-up.

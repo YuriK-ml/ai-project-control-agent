@@ -10,3 +10,6 @@ __pycache__/
 /data/analysis_runs/
 /data/analysis_letters/
 /data/fixtures/project_server/
+/data/mail_recipients.json
+/data/mail_recipients.lock
+/data/letter_actions/

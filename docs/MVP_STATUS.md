@@ -18,7 +18,8 @@
 | Manual AI analysis | A one-request analysis using the shared management result contract |
 | Manual RAG mode | User-controlled retrieval of three regulatory snippets, enabled by default |
 | Corporate knowledge base | Approved DOCX ingestion, persistent local ChromaDB, embeddings and test search |
-| Letters | User-triggered Russian drafts from any saved manual/agent report; separate run-linked persistence, offline reopening, no delivery |
+| Letters | User-triggered Russian drafts from any saved manual/agent report; separate run-linked persistence, offline reopening, explicit human review and SMTP SSL submission |
+| Human mail decisions | Address book, persistent per-letter defer/reject/approve decisions, recipient snapshots and one-shot SMTP outcomes; no autonomous sending or retries |
 | Interfaces | Streamlit supports both modes; existing CLI remains manual-only |
 | Archive | Saved reports open without source fixtures, API keys or new model/retrieval calls; invalid files are isolated |
 | Tests | Automated tests for adapters, schedules, RAG, agent logic, trace, references, letters and UI behavior |
@@ -50,7 +51,7 @@ It uses synthetic schedules, document fixtures, temporary indexes and API mocks;
 - PLAN-R ingest currently reads **saved local JSON API responses**. The adapter is implemented; end-to-end live API ingestion, authentication/pagination and scheduled synchronization still need integration work.
 - RAG uses approved local corporate DOCX and ChromaDB. Retrieval is approximate and excerpts are not exhaustive.
 - Individual dependencies are interpreted **inside** a schedule. Project Server external task/link identities are retained separately, without treating them as owned work. Cross-schedule dependencies and consolidated resources are not proven in the current experiments.
-- The Project Agent returns recommendations and evidence; it does **not** send letters, request participant responses, change schedules or perform other external actions.
+- The Project Agent returns recommendations and evidence; it does **not** autonomously send letters, request participant responses, change schedules or perform other external actions.
 - The report-based letter generator is a separate user-initiated flow for both modes and the archive; it is not an autonomous Project Agent tool.
 - Structured results and event traces are retained **per run in JSON**, not in PostgreSQL. There is not yet a stable project-status/issue-lifecycle database.
 - A readable `summary` and prioritized issues are available. A comprehensive structured project-health snapshot for multi-level analysis remains a planned enhancement.
@@ -59,7 +60,7 @@ It uses synthetic schedules, document fixtures, temporary indexes and API mocks;
 
 Model outputs are checked for schema and exact reference validity, but their explanatory text still needs management review. Current and target dates are schedule fields, not confirmed actual dates or an approved baseline. Critical-path or cross-project impact should not be asserted without evidence.
 
-The app currently requires manual initiation. No approvals, controlled external execution, delivery confirmation, monitoring scheduler, event triggers, persistent issue resolution state, or upper-level program/portfolio/PMO analysis has been implemented.
+The app requires manual initiation. Human approval and SMTP submission of reviewed letters are implemented separately from the agent. Recipient-delivery confirmation, incoming-mail processing, autonomous external execution, monitoring scheduler, event triggers, persistent issue resolution state, and upper-level program/portfolio/PMO analysis are not implemented.
 
 Input size, API charges and retrieval quality constrain practical scale. Confidential project exports, corporate DOCX, local indexes, secrets and run traces are omitted from Git. Only synthetic or publication-approved anonymized data should be shown publicly.
 

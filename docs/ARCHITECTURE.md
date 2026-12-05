@@ -9,7 +9,7 @@ The current repository has **one Project Agent implementation**, not a hierarchy
 - **Agent control**: a bounded tool-using Responses API loop for project-control analysis and validated management issues.
 - **Manual analysis**: the retained single-model-request workflow with optional, user-selected RAG and human-triggered draft-letter preparation.
 
-Both are read-only with respect to PLAN-R and Project Server and have no communications transport. Source data are local JSON exports. A read-only Project Server export script is available; live corporate connectivity has not been exercised. No continuous ingest is implemented.
+Both analytical modes are read-only with respect to PLAN-R and Project Server. A separate human-operated SMTP transport submits reviewed letters; it is not an agent tool. Source data are local JSON exports. A read-only Project Server export script is available; live corporate connectivity has not been exercised. No continuous ingest is implemented.
 
 ## Current data flow
 
@@ -119,7 +119,7 @@ Every manual or agent run produces `data/analysis_runs/<run_id>.json` with analy
 
 The UI stores the current result in `st.session_state`. Manual and agent results remain separate session snapshots; letters are loaded from their own run-linked JSON files. The local ChromaDB regulatory index persists between sessions.
 
-No PostgreSQL persistence, problem-state lifecycle, approval ledger, multi-run deduplication or automatic follow-up exists yet.
+No PostgreSQL persistence, problem-state lifecycle, general approval-history ledger, multi-run deduplication or automatic follow-up exists. The simple current per-letter human decisions are stored separately.
 
 The shared Streamlit renderer displays current and archived management results. The
 **«Архив анализов»** view reads only validated new-format JSON, newest first, before any
@@ -147,8 +147,53 @@ Drafts persist atomically as `data/analysis_letters/<run_id>.json`, with `run_id
 `prepared_at`, model, measured input/output/total tokens (null when unavailable), and a
 complete list of version-scoped letters with Python-confirmed names, subjects and bodies.
 A short-lived per-run lock prevents simultaneous duplicate generation. Existing sets are
-validated and read before checking API access; no regeneration or delivery is implemented.
+validated and read before checking API access; regeneration is not implemented. Human edits and SMTP results are stored separately from these immutable AI drafts.
 Invalid sets are reported without overwriting them or changing the source report.
+
+## Human approval and SMTP boundary
+
+The analysis/agent architecture is unchanged. AI analyzes data and generates recommendations;
+AI draft generation still requires a button. A person chooses a directory recipient, edits
+the final text and explicitly selects defer, reject, or approve-and-send. The agent has no
+mail tool and cannot approve or initiate SMTP delivery.
+
+The implementation is ordinary Python functions independent of Streamlit:
+
+| Module | Responsibility |
+| --- | --- |
+| `src/mail/recipients.py` | Load/add/edit stable ID, name and single-email directory entries |
+| `src/mail/actions.py` | Load decisions, save deferral/rejection, reserve and record explicit approval/submission |
+| `src/mail/smtp.py` | Validate environment settings, construct UTF-8 EmailMessage and use verified SMTP SSL |
+| `src/mail/storage.py` | Atomic JSON publication and OS file locks on Windows/POSIX |
+
+Streamlit only renders records, accepts user input and invokes these functions. Decisions
+are not derived from widget/session state. Callers supply saved run/draft dictionaries;
+no source schedules, model analysis or RAG are needed. The future VPS caller may configure
+environment/path arguments and reuse the functions, but no server, REST API, scheduler or
+additional process is implemented now.
+
+`data/mail_recipients.json` is a list of `{id,name,email}` with no project/role mapping.
+`data/letter_actions/<run_id>.json` contains per-version subject/body, recipient ID/name/email
+as of the decision, state, UTC decision time and one send-attempt record. Original analysis
+and AI draft files are immutable. Atomic writes and a short-lived OS lock serialize updates;
+locks release on process exit. Malformed records fail closed rather than triggering a send.
+
+Before networking, approval persists `sending` with the exact final message and recipient.
+After a positive SMTP acceptance it records `sent`. A failure to persist the final result
+leaves `sending`, so refresh or process restart cannot duplicate submission. Explicit SMTP
+rejections are `send_failed`; a lost connection after submission is `send_unknown`. These,
+`sent`, `sending` and `rejected` are terminal in this UI; there is no resend/reset workflow.
+SMTP acceptance is not recipient-delivery confirmation. The saved recipient snapshot remains
+unchanged when an address-book entry is edited. Other letters retain independent decisions.
+
+Settings are `SMTP_HOST`, configurable `SMTP_PORT` (default 465), `SMTP_USER`,
+`SMTP_PASSWORD`, `SMTP_FROM`, loaded through the existing `.env` mechanism. Only one To,
+no CC/BCC/attachments. Missing configuration disables submission while preserving viewing
+and decision storage. SMTP error records contain exception types, not credentials or raw
+server error responses. Real mail and OpenAI calls are mocked in all tests.
+
+The feature assumes trusted local use. A public deployment must put sending behind user
+authentication; that authentication and server deployment are deliberately out of scope.
 
 ## Corporate RAG and security
 
