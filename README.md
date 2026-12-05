@@ -143,14 +143,15 @@ link behavior still require verification. The supplied 11 links suffice for curr
 
 ## Using Streamlit
 
-Both modes share schedule selection, the analysis date and an optional instruction in **«Задача для анализа»**.
+Use **«Просмотр»** to switch between **«Новый анализ»**, **«Архив анализов»** and **«Настройки агента»**.
 
-**Agent control — «Агентный контроль (экспериментальный)»**
+**Agent settings — «Настройки агента»**
 
-1. Select one or more schedules and specify the analysis request if useful.
-2. Click **«Агентный контроль (экспериментальный)»**. No manual RAG toggle is needed for this mode.
-3. Inspect the summary, overall actions and each project’s assessment and prioritized issues. Diagnostics remain in the saved JSON. Results are also written to `data/analysis_runs/<run_id>.json`.
-4. The model decides if a focused regulatory search is warranted. No search is also a valid outcome.
+1. Select one or more PLAN-R / Project Server schedules and choose a 12- or 24-hour interval.
+2. Click **«Сохранить настройки»** to persist preferences in the Git-ignored `data/agent_settings.json`. Reloading the application restores them. **No scheduler is connected: saving settings does not enable automatic control.**
+3. Click **«Запустить проверку сейчас»** for one explicit run using the current selection and today's local date. It reuses the CLI's schedule preparation and the existing Agent Loop; a short session-level guard suppresses accidental repeated clicks.
+4. The latest saved agent run is shown even after restarting the application. Click **«Открыть отчёт»** to view it; the same JSON is available in **«Архив анализов»**. Diagnostics remain in the saved JSON and are not displayed in this screen.
+5. The model decides if a focused regulatory search is warranted. No search is also a valid outcome. Letters require a separate explicit action after opening a report.
 
 The implementation caps runs at **8 LLM requests** and **3 regulatory searches**; these are safety/expense limits, not target counts. Regulatory search failures can be reported and the agent can continue with available evidence. The current agent produces recommendations; it does not execute them.
 

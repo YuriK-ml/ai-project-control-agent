@@ -23,7 +23,8 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         with patch.dict("sys.modules",{"streamlit":self.st}):spec.loader.exec_module(self.ui)
         self.schedules=schedules();self.day=date(2026,11,14)
         self.keys=["schedule_01","schedule_02","schedule_03"]
-        self.request="";self.rag=True;self.terminal=False
+        self.request="";self.rag=True
+        self.st.radio.return_value="Новый анализ"
         self.st.columns.return_value=[MagicMock(),MagicMock()]
         for name in ("load_dotenv","render_knowledge_base"):
             self.stack.enter_context(patch.object(self.ui,name))
@@ -58,7 +59,7 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.st.multiselect.return_value=self.keys
         self.st.date_input.return_value=self.day
         self.st.text_area.return_value=self.request
-        self.st.checkbox.side_effect=lambda label,**kw:self.rag if label.startswith("Использовать") else self.terminal
+        self.st.checkbox.return_value=self.rag
         self.st.button.side_effect=lambda label,**kw:label==action
         self.ui.main()
         self.api.assert_not_called();self.search.assert_not_called()
@@ -75,22 +76,18 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
             self.st.checkbox.assert_any_call("Использовать RAG (корпоративные регламенты)",value=True)
         self.assertEqual(self.check.call_count,4)
 
-    def test_both_modes_use_same_renderer_and_have_independent_saved_letters(self):
+    def test_manual_report_letters_and_removed_experimental_controls(self):
         with patch.object(self.ui,"render_management_result") as display:
             self.render("Провести анализ")
             display.assert_called_with(self.manual_run["management_result"])
             manual=self.st.session_state["project_analysis"]
             self.render("Подготовить письма")
             self.letters.assert_called_once_with(self.manual_run)
-            self.render("Агентный контроль (экспериментальный)")
-            display.assert_called_with(self.agent_run["management_result"])
             self.assertIs(self.st.session_state["project_analysis"],manual)
-            self.assertIn("Подготовить письма",[c.args[0] for c in self.st.button.call_args_list])
-            self.render("Подготовить письма")
-            self.letters.assert_called_with(self.agent_run)
-            self.assertEqual(len(self.letter_sets),2)
-            self.agent.assert_called_once()
-            self.assertEqual(self.agent.call_args.kwargs,{"terminal_output":False,"analysis_request":""})
+            labels=[c.args[0] for c in self.st.button.call_args_list]
+            self.assertNotIn("Агентный контроль (экспериментальный)",labels)
+            self.assertNotIn("Выводить трассу в терминал",[c.args[0] for c in self.st.checkbox.call_args_list])
+            self.agent.assert_not_called()
 
     def test_letter_reruns_reuse_saved_set_without_reanalysis_or_regeneration(self):
         self.render("Провести анализ")
@@ -111,7 +108,7 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
     def test_input_changes_invalidate_results_and_drafts_without_model_calls(self):
         for field in ("request","day","keys"):
             self.st.session_state.clear();self.keys=["schedule_01","schedule_02","schedule_03"];self.day=date(2026,11,14);self.request=""
-            self.render("Провести анализ");self.render("Подготовить письма");self.render("Агентный контроль (экспериментальный)")
+            self.render("Провести анализ");self.render("Подготовить письма")
             counts=(self.analyze.call_count,self.agent.call_count,self.load.call_count)
             setattr(self,field,{"request":"Новый фокус","day":date(2026,11,15),"keys":["schedule_01"]}[field])
             self.render()
@@ -144,12 +141,17 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.st.dataframe.assert_not_called();self.st.expander.assert_not_called()
         self.assertEqual(value["summary"],"Проверить v1 и unknown-version")
 
-    def test_mode_specific_options_do_not_discard_other_mode_result(self):
+    def test_settings_navigation_preserves_manual_result(self):
         self.render("Провести анализ");manual=self.st.session_state["project_analysis"]
-        self.terminal=True;self.render();self.assertIs(self.st.session_state["project_analysis"],manual)
-        self.render("Агентный контроль (экспериментальный)");agent=self.st.session_state["agent_run"]
-        self.rag=False;self.render();self.assertIs(self.st.session_state["agent_run"],agent)
-        self.assertNotIn("project_analysis",self.st.session_state)
+        self.st.radio.return_value="Настройки агента"
+        with patch.object(self.ui,"render_agent_settings") as settings:
+            self.render()
+            settings.assert_called_once()
+        self.assertIs(self.st.session_state["project_analysis"],manual)
+        self.st.radio.return_value="Новый анализ"
+        self.render()
+        self.assertIs(self.st.session_state["project_analysis"],manual)
+        self.agent.assert_not_called()
 
     def test_header_parameters_are_shared_exact_and_legacy_values_are_not_guessed(self):
         run=self.manual_run

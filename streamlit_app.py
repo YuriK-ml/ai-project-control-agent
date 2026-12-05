@@ -1,6 +1,7 @@
 import os
 from datetime import date
 from pathlib import Path
+from time import monotonic
 
 import streamlit as st
 from dotenv import load_dotenv
@@ -15,6 +16,7 @@ from src.agent.runner import run_agent
 from src.agent.result import replace_version_ids
 from src.agent.trace import list_runs
 from src.agent.preparation import prepare_schedule_data
+from src.agent.settings import load_settings, save_settings
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
@@ -289,6 +291,69 @@ def render_archive(directory: Path) -> None:
     render_analysis_run(by_id[selected])
 
 
+def render_agent_settings(project_root: Path, names: dict) -> None:
+    st.header("Настройки агента")
+    st.info("Автоматический запуск по расписанию пока не настроен")
+    try:
+        saved = load_settings(project_root / "data/agent_settings.json")
+    except (OSError, ValueError):
+        st.error("Не удалось прочитать настройки агента. Проверьте локальный файл настроек.")
+        return
+    unavailable = set(saved["schedules"]) - set(names)
+    if unavailable:
+        st.warning("Некоторые сохранённые графики недоступны. Проверьте выбор перед сохранением или запуском.")
+    keys = st.multiselect("Графики", list(names), default=[key for key in saved["schedules"] if key in names],
+                          format_func=names.__getitem__, key="agent_settings_schedules")
+    interval = st.selectbox("Периодичность контроля", (12, 24), index=(12, 24).index(saved["interval_hours"]),
+                            format_func=lambda hours: f"Каждые {hours} часов", key="agent_settings_interval")
+    if st.button("Сохранить настройки", disabled=not keys):
+        try:
+            save_settings(project_root / "data/agent_settings.json", keys, interval)
+            st.success("Настройки сохранены. Автоматический запуск по расписанию пока не настроен.")
+        except (OSError, ValueError):
+            st.error("Не удалось сохранить настройки агента.")
+    st.caption("Разовая проверка использует текущий выбор графиков и сегодняшнюю дату анализа.")
+    if st.button("Запустить проверку сейчас", disabled=not keys or st.session_state.get("agent_settings_running", False)):
+        if monotonic() - st.session_state.get("agent_settings_finished", float("-inf")) < 5:
+            st.info("Повторное нажатие пропущено. Дождитесь 5 секунд перед новым запуском.")
+        else:
+            st.session_state["agent_settings_running"] = True
+            st.session_state.pop("agent_settings_error", None)
+            try:
+                with st.spinner("Выполняется проверка агентом..."):
+                    day = date.today()
+                    schedules, findings = prepare_schedule_data(project_root / "data/fixtures/planr", keys, day)
+                    run_agent(schedules, findings, day, trace_directory=project_root / "data/analysis_runs",
+                              terminal_output=False)
+            except Exception:
+                st.session_state["agent_settings_error"] = "Проверка или сохранение результата не выполнены. Проверьте настройки и доступность сервисов."
+            finally:
+                st.session_state["agent_settings_running"] = False
+                st.session_state["agent_settings_finished"] = monotonic()
+            st.rerun()
+    if st.session_state.get("agent_settings_error"):
+        st.error(st.session_state["agent_settings_error"])
+    runs, errors = list_runs(project_root / "data/analysis_runs")
+    if errors:
+        st.warning("Не удалось прочитать некоторые файлы архива анализов.")
+    latest = next((run for run in runs if run["mode"] == "agent"), None)
+    if latest is None:
+        st.info("Сохранённых запусков агента пока нет.")
+        return
+    st.subheader("Последний запуск агента")
+    st.text("Выполнение UTC: " + latest["started_at"])
+    st.text("Дата анализа: " + latest["analysis_date"])
+    st.text("Графики: " + "; ".join(project["name"] for project in latest["projects"]))
+    if latest["status"] == "completed":
+        st.success("Проверка завершена успешно. Отчёт сохранён в архиве анализов.")
+    else:
+        st.warning("Проверка не завершена успешно. Результат запуска сохранён в архиве анализов.")
+    if st.button("Открыть отчёт", key="agent_settings_open_" + latest["run_id"]):
+        st.session_state["agent_settings_report"] = latest["run_id"]
+    if st.session_state.get("agent_settings_report") == latest["run_id"]:
+        render_analysis_run(latest)
+
+
 def main() -> None:
     project_root = Path(__file__).resolve().parent
     load_dotenv(project_root / ".env")
@@ -297,63 +362,50 @@ def main() -> None:
     st.title("AI Project Control Agent")
     st.caption("Интеллектуальный контроль исполнения проекта")
     st.image(str(project_root / "assets/project_control_hero.png"), width="stretch")
-    view = st.radio("Просмотр", ("Новый анализ", "Архив анализов"), horizontal=True)
+    view = st.radio("Просмотр", ("Новый анализ", "Архив анализов", "Настройки агента"), horizontal=True)
     if view == "Архив анализов":
         render_archive(project_root / "data/analysis_runs")
         return
-    render_knowledge_base(project_root)
+    if view == "Новый анализ":
+        render_knowledge_base(project_root)
     try:
         server_names = load_project_server_names(fixtures.parent / "project_server")
     except (OSError, ValueError, KeyError, TypeError):
         st.error("Не удалось прочитать локальный каталог Project Server.")
         server_names = {}
-    if not any((fixtures / key).is_dir() for key in SCHEDULE_NAMES) and not server_names:
+    if view != "Настройки агента" and not any((fixtures / key).is_dir() for key in SCHEDULE_NAMES) and not server_names:
         st.info("Графики в data/fixtures/planr не найдены.")
         return
     if "schedule_names" not in st.session_state:
         st.session_state["schedule_names"] = load_schedule_names(fixtures)
     names = {key: name for key, name in st.session_state["schedule_names"].items() if (fixtures / key).is_dir()}
     names.update({"project_server:" + uid: name for uid, name in server_names.items()})
+    if view == "Настройки агента":
+        render_agent_settings(project_root, names)
+        return
     keys = st.multiselect("Графики", list(names), default=["schedule_01"] if (fixtures / "schedule_01").is_dir() else [], format_func=names.__getitem__)
     day = st.date_input("Дата анализа", value=date.today())
     request = st.text_area("Задача для анализа (необязательно)", value="", max_chars=2000)
-    manual, agent = st.columns(2)
-    with manual:
-        st.subheader("Ручной анализ")
-        use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=True)
-        start_manual = st.button("Провести анализ", type="primary", disabled=not keys)
-    with agent:
-        st.subheader("Агентный контроль")
-        st.caption("LLM самостоятельно выбирает инструменты. Максимум 8 обращений к LLM.")
-        terminal = st.checkbox("Выводить трассу в терминал", value=True)
-        start_agent = st.button("Агентный контроль (экспериментальный)", disabled=not keys)
+    st.subheader("Ручной анализ")
+    use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=True)
+    start_manual = st.button("Провести анализ", type="primary", disabled=not keys)
     selection = (tuple(sorted(keys)), day, use_rag, request)
-    agent_selection = (tuple(sorted(keys)), day, request)
-    for state, current in (("project_analysis", selection), ("agent_run", agent_selection)):
-        saved = st.session_state.get(state)
-        if saved is not None and saved["selection"] != current:
-            st.session_state.pop(state, None)
+    saved = st.session_state.get("project_analysis")
+    if saved is not None and saved["selection"] != selection:
+        st.session_state.pop("project_analysis", None)
     if not keys:
         return
-    if start_manual or start_agent:
-        mode = "manual" if start_manual else "agent"
-        st.session_state["active_mode"] = mode
-        state = "project_analysis" if start_manual else "agent_run"
-        st.session_state.pop(state, None)
+    if start_manual:
+        st.session_state.pop("project_analysis", None)
         try:
             with st.spinner("Выполняется анализ..."):
                 schedules, findings = prepare_schedule_data(fixtures, keys, day)
-                if start_manual:
-                    run = analyze_project(schedules, findings, day, use_rag=use_rag, analysis_request=request)
-                else:
-                    run = run_agent(schedules, findings, day, terminal_output=terminal, analysis_request=request)
-            st.session_state[state] = {"selection": selection if start_manual else agent_selection,
-                                       "result": run}
+                run = analyze_project(schedules, findings, day, use_rag=use_rag, analysis_request=request)
+            st.session_state["project_analysis"] = {"selection": selection, "result": run}
         except Exception as error:
             st.error(str(error) if isinstance(error, (ValueError, RuntimeError)) else "Анализ или сохранение не выполнены.")
             return
-    mode = st.session_state.get("active_mode", "manual")
-    saved = st.session_state.get("project_analysis" if mode == "manual" else "agent_run")
+    saved = st.session_state.get("project_analysis")
     if saved is None:
         return
     render_analysis_run(saved["result"])
