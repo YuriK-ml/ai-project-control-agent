@@ -89,7 +89,7 @@ class AnalysisArchiveTest(unittest.TestCase):
         with patch.dict("sys.modules",{"streamlit":st}):spec.loader.exec_module(ui)
         st.radio.return_value="Архив анализов";st.selectbox.return_value=value["run_id"];st.button.return_value=False
         with patch.dict(os.environ,{},clear=True),patch.object(ui,"load_dotenv"),patch.object(
-            ui,"load_schedule_names") as names,patch.object(ui,"load_project_schedule") as load,patch.object(
+            ui,"load_schedule_names") as names,patch("src.agent.preparation.load_project_schedule") as load,patch.object(
             ui,"render_knowledge_base") as kb,patch.object(ui,"analyze_project") as analyze,patch.object(
             ui,"run_agent") as agent,patch.object(ui,"load_letters",return_value=None),patch.object(ui,"generate_letters") as letters,patch(
             "openai.OpenAI") as api,patch("src.rag.search.search") as search,patch.object(

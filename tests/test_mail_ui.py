@@ -53,7 +53,7 @@ class MailInterfaceTest(unittest.TestCase):
         self.smtp.return_value.send_message.return_value = {}
         self.openai = stack.enter_context(patch("openai.OpenAI", side_effect=AssertionError("No LLM allowed")))
         self.generate = stack.enter_context(patch.object(ui, "generate_letters", side_effect=AssertionError("No generation on reopen")))
-        self.loader = stack.enter_context(patch.object(ui, "load_project_schedule", side_effect=AssertionError("No source reads")))
+        self.loader = stack.enter_context(patch("src.agent.preparation.load_project_schedule", side_effect=AssertionError("No source reads")))
         self.rag = stack.enter_context(patch("src.rag.search.search", side_effect=AssertionError("No RAG")))
         self.code = "from pathlib import Path\nimport streamlit_app as ui\nui.render_archive(Path(" + repr(str(self.root / "runs")) + "))"
 

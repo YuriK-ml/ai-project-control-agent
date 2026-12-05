@@ -5,9 +5,8 @@ from pathlib import Path
 import streamlit as st
 from dotenv import load_dotenv
 
-from src.adapters.planr.adapter import SCHEDULE_NAMES, load_project_schedule, load_schedule_names
+from src.adapters.planr.adapter import SCHEDULE_NAMES, load_schedule_names
 from src.adapters.project_server.adapter import (
-    load_project_schedule as load_project_server_schedule,
     load_schedule_names as load_project_server_names,
 )
 from src.agent.analyzer import analyze_project
@@ -15,10 +14,10 @@ from src.agent.letters import generate_letters, load_letters
 from src.agent.runner import run_agent
 from src.agent.result import replace_version_ids
 from src.agent.trace import list_runs
+from src.agent.preparation import prepare_schedule_data
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
-from src.workflows.schedule_actuality import check_schedule_actuality
 
 
 def render_knowledge_base(project_root: Path) -> None:
@@ -93,19 +92,6 @@ def render_control_results(schedules, findings) -> None:
             )
     else:
         st.info("Контрольные отклонения не выявлены.")
-
-
-def prepare_schedule_data(fixtures: Path, schedule_keys: list[str], as_of_date: date):
-    schedules = [
-        load_project_server_schedule(fixtures.parent / "project_server" / key.split(":", 1)[1])
-        if key.startswith("project_server:") else load_project_schedule(fixtures / key)
-        for key in schedule_keys
-    ]
-    findings = {
-        schedule.version_id: check_schedule_actuality(schedule.items, as_of_date)
-        for schedule in schedules
-    }
-    return schedules, findings
 
 
 def render_management_result(result: dict) -> None:

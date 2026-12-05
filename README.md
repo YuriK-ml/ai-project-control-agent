@@ -246,6 +246,31 @@ The knowledge-base panel **«База знаний (RAG)»** offers separate DOC
 
 ## CLI and tests
 
+Run the existing Agent Loop independently of Streamlit or a browser, from the
+repository root in Windows PowerShell:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.agent.cli --schedule schedule_02 --date 2026-12-05
+.\.venv\Scripts\python.exe -m src.agent.cli --schedule schedule_01 schedule_02 schedule_03 --date 2026-12-05 --check
+.\.venv\Scripts\python.exe -m src.agent.cli --schedule "project_server:<ProjectUid>" --date 2026-12-05 --check
+.\.venv\Scripts\python.exe -m src.agent.cli --schedule schedule_02 "project_server:<ProjectUid>" --date 2026-12-05 --request "Review schedule execution and significant uncertainties"
+```
+
+Replace `<ProjectUid>` with an exported project's GUID. Both sources use the same
+local fixture directories and adapters as Streamlit; no source refresh occurs.
+`--schedule` is required and accepts one or several identifiers. Omit `--date` to
+use the current local calendar date; `--request` is optional. The CLI loads the
+root `.env`, prepares schedules and deterministic findings through the same
+function as Streamlit, then calls the unchanged `run_agent()` once. Existing
+LLM/RAG call limits apply. Normal analysis can incur OpenAI API charges.
+
+`--check` only loads and validates inputs and runs deterministic checks, printing
+item and finding counts. It makes no OpenAI calls and creates no analysis-run JSON.
+Normal runs save the existing report envelope in `data/analysis_runs/<run_id>.json`
+and print a short summary with names, date, issue/call counts and the saved path.
+Errors and `failed`/`incomplete` agent results return a nonzero exit code. Neither
+mode generates or sends letters, retries automatically, or starts a scheduler.
+
 The existing CLI uses the shared result contract and retains its fixed analysis date (`2026-11-14`); it is **not** a CLI entry point for `run_agent()`.
 
 ```powershell
