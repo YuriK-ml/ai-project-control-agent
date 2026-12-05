@@ -7,10 +7,12 @@ from src.workflows.model import ControlFinding
 
 
 def _schedule_context(schedule: ProjectSchedule, findings: list[ControlFinding]) -> dict:
-    codes_by_id = {item.id: item.code for item in schedule.items}
+    codes_by_id = {item.id: item.code for item in schedule.own_items}
     context = {
         "version_id": schedule.version_id,
         "name": schedule.name,
+        "source_system": schedule.source_system,
+        "metadata": schedule.metadata,
         "schedule": [
             {
                 "code": item.code,
@@ -29,7 +31,7 @@ def _schedule_context(schedule: ProjectSchedule, findings: list[ControlFinding])
                 "id": item.id,
                 "parent_id": item.parent_id,
             }
-            for item in schedule.items
+            for item in schedule.own_items
         ],
         "dependencies": [
             {
@@ -44,6 +46,12 @@ def _schedule_context(schedule: ProjectSchedule, findings: list[ControlFinding])
             }
             for dependency in schedule.dependencies
         ],
+        "external_tasks": [
+            {"id": item.id, "code": item.code, "name": item.name, "is_external": True,
+             "source_version_id": item.source_version_id, "external_item_id": item.external_item_id}
+            for item in schedule.items if item.is_external
+        ],
+        "external_dependencies": schedule.external_dependencies,
         "findings": [
             {
                 "item_id": finding.item_id,

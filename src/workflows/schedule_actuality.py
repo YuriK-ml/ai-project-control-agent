@@ -7,9 +7,11 @@ from src.workflows.model import ControlFinding
 def check_schedule_actuality(
     items: list[ScheduleItem], as_of_date: date
 ) -> list[ControlFinding]:
-    """Check the schedule as of a UTC calendar date."""
+    """Compare supplied calendar dates without adding or converting timezones."""
     findings = []
     for item in items:
+        if item.is_external:
+            continue
         if item.progress is None or not item.progress < 100:
             continue
 

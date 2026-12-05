@@ -7,6 +7,7 @@
 | Area | Verified code-level functionality |
 | --- | --- |
 | PLAN-R input | Load local WBS/relations/attributes/EPS JSON exports through the adapter |
+| Project Server input | Local standard-field adapter, external identity retention, partial-link awareness; generic read-only paginated PowerShell exporter tested with mocks |
 | Canonical representation | Version-scoped work items, schedule names and typed intra-schedule relations |
 | Selection and user request | One or several configured schedules, shared date, optional analysis request |
 | Deterministic controls | Overdue incomplete work; completed status inconsistent with progress |
@@ -48,7 +49,7 @@ It uses synthetic schedules, document fixtures, temporary indexes and API mocks;
 
 - PLAN-R ingest currently reads **saved local JSON API responses**. The adapter is implemented; end-to-end live API ingestion, authentication/pagination and scheduled synchronization still need integration work.
 - RAG uses approved local corporate DOCX and ChromaDB. Retrieval is approximate and excerpts are not exhaustive.
-- Individual dependencies are interpreted **inside** a schedule. Cross-schedule dependencies and consolidated resources are not proven in the current experiments.
+- Individual dependencies are interpreted **inside** a schedule. Project Server external task/link identities are retained separately, without treating them as owned work. Cross-schedule dependencies and consolidated resources are not proven in the current experiments.
 - The Project Agent returns recommendations and evidence; it does **not** send letters, request participant responses, change schedules or perform other external actions.
 - The report-based letter generator is a separate user-initiated flow for both modes and the archive; it is not an autonomous Project Agent tool.
 - Structured results and event traces are retained **per run in JSON**, not in PostgreSQL. There is not yet a stable project-status/issue-lifecycle database.

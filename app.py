@@ -42,7 +42,7 @@ def main() -> None:
     counts = Counter(finding.rule_id for group in findings.values() for finding in group)
 
     print(f"EPS entries: {len(eps)}")
-    print(f"Schedule items: {sum(len(schedule.items) for schedule in schedules)}")
+    print(f"Schedule items: {sum(len(schedule.own_items) for schedule in schedules)}")
     print(f"As of (UTC): {as_of_date}")
     print(f"OVERDUE_INCOMPLETE: {counts['OVERDUE_INCOMPLETE']}")
     print(f"STATUS_PROGRESS_MISMATCH: {counts['STATUS_PROGRESS_MISMATCH']}")

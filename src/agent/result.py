@@ -94,7 +94,7 @@ def validate_result(text: str, schedules: Sequence[ProjectSchedule], fragments: 
     result["projects"] = [by_version[s.version_id] for s in schedules]
     for project in result["projects"]:
         schedule = schedules_by_id[project["version_id"]]
-        items = {item.id: item.code for item in schedule.items}
+        items = {item.id: item.code for item in schedule.own_items}
         project.update(name=schedule.name, assessed_at=timestamp)
         for issue in project["issues"]:
             for reference in issue["references"]:

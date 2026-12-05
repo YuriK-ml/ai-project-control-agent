@@ -6,6 +6,10 @@ import streamlit as st
 from dotenv import load_dotenv
 
 from src.adapters.planr.adapter import SCHEDULE_NAMES, load_project_schedule, load_schedule_names
+from src.adapters.project_server.adapter import (
+    load_project_schedule as load_project_server_schedule,
+    load_schedule_names as load_project_server_names,
+)
 from src.agent.analyzer import analyze_project
 from src.agent.letters import generate_letters, load_letters
 from src.agent.runner import run_agent
@@ -57,7 +61,7 @@ def render_knowledge_base(project_root: Path) -> None:
 
 def render_control_results(schedules, findings) -> None:
     left, right = st.columns(2)
-    left.metric("Элементов графика", sum(len(schedule.items) for schedule in schedules))
+    left.metric("Элементов графика", sum(len(schedule.own_items) for schedule in schedules))
     right.metric("Найдено контрольных отклонений", sum(map(len, findings.values())))
 
     st.header("Контрольные проверки")
@@ -89,7 +93,11 @@ def render_control_results(schedules, findings) -> None:
 
 
 def prepare_schedule_data(fixtures: Path, schedule_keys: list[str], as_of_date: date):
-    schedules = [load_project_schedule(fixtures / key) for key in schedule_keys]
+    schedules = [
+        load_project_server_schedule(fixtures.parent / "project_server" / key.split(":", 1)[1])
+        if key.startswith("project_server:") else load_project_schedule(fixtures / key)
+        for key in schedule_keys
+    ]
     findings = {
         schedule.version_id: check_schedule_actuality(schedule.items, as_of_date)
         for schedule in schedules
@@ -210,13 +218,19 @@ def main() -> None:
         render_archive(project_root / "data/analysis_runs")
         return
     render_knowledge_base(project_root)
-    if not any((fixtures / key).is_dir() for key in SCHEDULE_NAMES):
+    try:
+        server_names = load_project_server_names(fixtures.parent / "project_server")
+    except (OSError, ValueError, KeyError, TypeError):
+        st.error("Не удалось прочитать локальный каталог Project Server.")
+        server_names = {}
+    if not any((fixtures / key).is_dir() for key in SCHEDULE_NAMES) and not server_names:
         st.info("Графики в data/fixtures/planr не найдены.")
         return
     if "schedule_names" not in st.session_state:
         st.session_state["schedule_names"] = load_schedule_names(fixtures)
-    names = st.session_state["schedule_names"]
-    keys = st.multiselect("Графики", list(names), default=["schedule_01"], format_func=names.__getitem__)
+    names = {key: name for key, name in st.session_state["schedule_names"].items() if (fixtures / key).is_dir()}
+    names.update({"project_server:" + uid: name for uid, name in server_names.items()})
+    keys = st.multiselect("Графики", list(names), default=["schedule_01"] if (fixtures / "schedule_01").is_dir() else [], format_func=names.__getitem__)
     day = st.date_input("Дата анализа", value=date.today())
     request = st.text_area("Задача для анализа (необязательно)", value="", max_chars=2000)
     manual, agent = st.columns(2)

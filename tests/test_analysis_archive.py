@@ -149,6 +149,8 @@ class AnalysisArchiveTest(unittest.TestCase):
     def test_older_reports_without_parameters_remain_readable_and_unchanged(self):
         value=self.run_record()
         value.pop("analysis_request");value.pop("rag_mode")
+        for project in value["projects"]:
+            project.pop("source_system", None); project.pop("metadata", None)
         value=save_run(value,self.directory)
         path=self.directory/(value["run_id"]+".json");before=path.read_bytes()
         loaded=load_run(path)

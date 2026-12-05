@@ -61,7 +61,9 @@ def _project_names(run):
     validate_saved_result(run["management_result"])
     names = {p["version_id"]: p["name"] for p in run["projects"]}
     if len(names) != len(run["projects"]) or [{"version_id":p["version_id"], "name":p["name"]}
-        for p in run["management_result"]["projects"]] != run["projects"]:
+        for p in run["management_result"]["projects"]] != [
+            {"version_id": p["version_id"], "name": p["name"]} for p in run["projects"]
+        ]:
         raise ValueError("Projects do not match the saved analysis")
     date.fromisoformat(run["analysis_date"])
     return names

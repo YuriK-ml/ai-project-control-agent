@@ -1,4 +1,4 @@
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import Optional, Union
@@ -20,6 +20,9 @@ class ScheduleItem:
     successors: Optional[str]
     target_start: Optional[datetime] = None
     target_finish: Optional[datetime] = None
+    is_external: bool = False
+    source_version_id: Optional[str] = None
+    external_item_id: Optional[str] = None
 
 
 class DependencyType(str, Enum):
@@ -47,3 +50,10 @@ class ProjectSchedule:
     name: str
     items: list[ScheduleItem]
     dependencies: list[ScheduleDependency]
+    source_system: str = "planr"
+    metadata: dict = field(default_factory=dict)
+    external_dependencies: list[dict] = field(default_factory=list)
+
+    @property
+    def own_items(self) -> list[ScheduleItem]:
+        return [item for item in self.items if not item.is_external]

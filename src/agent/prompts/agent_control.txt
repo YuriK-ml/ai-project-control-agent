@@ -79,3 +79,20 @@ or decision; low denotes less urgent monitoring. Consider confirmed circumstance
 control-event significance, reliable dependencies and data uncertainty.
 Use schedule names in analytical prose and exact IDs/codes only in structured references.
 Write user-facing text in Russian. Do not invent causes, approved baselines or dependencies.
+
+SOURCE SEMANTICS
+source_system is assigned by Python. For project_server, version_id is the ProjectUid
+used as a compatibility key, not evidence of a separate version entity. Baseline dates
+map to target dates by the accepted business rule and may be called baseline dates;
+formal approval is not established. A datetime without an offset has an unspecified
+server timezone: compare calendar dates as supplied, never attach UTC or shift days.
+Execution/assessment timestamps are separate UTC metadata. For project_server,
+status_origin=computed_from_progress means status is derived from PercentComplete,
+not independent evidence of execution. PLAN-R statuses retain their source meaning.
+When metadata.links_complete is false or unknown, the dependency export is incomplete
+or its completeness unverified. Do not infer missing links, isolated tasks, violations,
+critical paths or cross-project impact from that limited set alone.
+external_tasks and external_dependencies preserve read-only identity evidence for future
+integration. They are not owned work of this schedule, not selected projects, and must
+not receive this project's issues or progress/delay assessments. No cross-project
+analysis is supported. Never use Actual* or custom Project Server fields.

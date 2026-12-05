@@ -51,7 +51,7 @@ The current repository does **not** implement these levels.
 ## Integration and evaluation
 
 - Harden live PLAN-R API connectivity, pagination and refresh; preserve the adapter/canonical contracts.
-- Evaluate a second PMIS integration such as Microsoft Project Server / ISUP when access and schema are verified.
+- Validate the implemented local Project Server adapter and read-only paginated exporter against refreshed corporate exports, real Windows authentication and cross-project endpoint shapes before extending inter-project analysis.
 - Improve regulatory retrieval quality only against representative labeled queries; preserve source support and citation limitations.
 - Add repeatable agent evaluations for control accuracy, prioritization, tool choices, cross-run consistency, latency, token use and actual measured cost.
 - Keep corporate permissions, safe examples and auditability central to demo and eventual deployment.

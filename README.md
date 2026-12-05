@@ -8,7 +8,7 @@ The working MVP includes a **tool-using Project Agent** built with the OpenAI Re
 
 ## Implemented capabilities
 
-- Read locally saved PLAN-R WBS, relations, attributes and EPS JSON responses through an adapter.
+- Read local PLAN-R WBS/relations/EPS exports and Microsoft Project Server project/task/link exports through separate adapters.
 - Normalize each schedule to an in-memory Canonical Project Model with version-scoped item references and typed *within-schedule* dependencies.
 - Run deterministic Python checks for overdue incomplete work and completed-status/progress mismatches.
 - Review one or several schedules on a common analysis date, optionally guided by a user's analysis request.
@@ -23,7 +23,7 @@ The current agent toolset contains **one read-only tool**, `search_regulations`.
 ## Architecture at a glance
 
 ```text
-Local PLAN-R JSON exports
+Local PLAN-R / Project Server exports
    -> PLAN-R adapter -> Canonical schedules -> Python findings
                                             |
                          +------------------+-------------------+
@@ -45,6 +45,8 @@ Approved DOCX -> ChromaDB index -> search_regulations (agent)
 | Component | Location |
 | --- | --- |
 | PLAN-R adapter and schedule discovery | `src/adapters/planr/adapter.py` |
+| Project Server adapter and local discovery | `src/adapters/project_server/adapter.py` |
+| Read-only Project Server exporter | `tools/export_project_server.ps1` |
 | Canonical project model | `src/canonical/model.py` |
 | Deterministic checks | `src/workflows/` |
 | Shared model context | `src/agent/context.py` |
@@ -90,7 +92,54 @@ data/
   analysis_letters/
 ```
 
-The current UI knows the three configured schedule directories (`schedule_01`–`schedule_03`). Each dataset must include nonempty relations with exactly one distinct `versionId`. Schedule names are resolved via EPS. The canonical model can accept multiple schedules, but unbounded scale is not established: large inputs may exceed model context or cost limits. PLAN-R data are currently loaded from local JSON exports, not by a verified live synchronization service.
+The UI knows the three PLAN-R directories (`schedule_01`–`schedule_03`) and discovers Project Server directories from its local project catalog. Each PLAN-R dataset must include nonempty relations with exactly one distinct `versionId`. PLAN-R names are resolved via EPS; Project Server names come from its project catalog. The canonical model can accept multiple schedules, but unbounded scale is not established: large inputs may exceed model context or cost limits. PLAN-R data are currently loaded from local JSON exports, not by a verified live synchronization service.
+
+## Microsoft Project Server local exports
+
+Use the existing agent and report contract for either source or a mixed selection. Project
+Server `ProjectUid` occupies the compatibility field `version_id`; no separate version or
+management-project hierarchy is inferred. Only projects with a local task export are offered.
+
+```text
+data/fixtures/project_server/
+  projects.json
+  <ProjectUid>/
+    tasks.json
+    task_links.json
+    export_manifest.json
+```
+
+The adapter whitelists standard fields. `Actual*` and all custom fields are ignored.
+`OutlinePosition`/`OutlineLevel` restore task parents. Baseline dates map to target dates;
+this does not establish formal approval. Dates without an offset remain without a timezone,
+and calendar-day comparisons do not shift them. Progress determines the computed status:
+0 -> not_started, 0 < progress < 100 -> in_progress, 100 -> completed. Invalid progress
+produces neither a fabricated percentage nor a status.
+
+External task placeholders are retained with available source-project/task identifiers,
+but excluded from owned work, findings and issue references. External links remain separate
+identity evidence; full cross-project analysis is not implemented. Manifest completeness
+flags are included in context and run metadata. A partial link export must not be interpreted
+as a complete network. The current local development export contains 61 task records
+(60 owned, one external) and 11 internal FS links; the link set is explicitly incomplete.
+
+For a future complete read-only export, run in the corporate Windows environment under the
+current authorized user (no credentials or corporate URL are stored in this repository):
+
+```powershell
+.\tools\export_project_server.ps1 `
+  -BaseUrl 'https://your-server.example/pwa/_api/ProjectServer' `
+  -ProjectUid '<ProjectUid>' `
+  -OutputDirectory '.\data\fixtures\project_server'
+```
+
+`BaseUrl` is the REST ProjectServer API root, not merely the site URL. The script follows
+all OData pages for projects, tasks and Tasklinks, fetches Start/End identities for every
+link, and writes UTF-8 arrays plus an export manifest. There is no 11-link truncation.
+Completeness means all returned pages and endpoints were successfully retrieved, not an
+independent audit of server access restrictions. Publication is staged; failures preserve
+the previous export. Live corporate authentication, response shapes and full cross-project
+link behavior still require verification. The supplied 11 links suffice for current tests.
 
 ## Using Streamlit
 

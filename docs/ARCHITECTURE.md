@@ -9,13 +9,13 @@ The current repository has **one Project Agent implementation**, not a hierarchy
 - **Agent control**: a bounded tool-using Responses API loop for project-control analysis and validated management issues.
 - **Manual analysis**: the retained single-model-request workflow with optional, user-selected RAG and human-triggered draft-letter preparation.
 
-Both are read-only with respect to PLAN-R and have no communications transport. Source data are local JSON exports. No verified continuous PLAN-R API ingest is present.
+Both are read-only with respect to PLAN-R and Project Server and have no communications transport. Source data are local JSON exports. A read-only Project Server export script is available; live corporate connectivity has not been exercised. No continuous ingest is implemented.
 
 ## Current data flow
 
 ```mermaid
 flowchart TD
-    P[Local PLAN-R JSON exports] --> A[PLAN-R adapter]
+    P[Local PMIS JSON exports] --> A[Source-specific adapter]
     A --> C[Canonical schedules in memory]
     C --> W[Deterministic Python checks]
     C --> X[Shared analysis context]
@@ -41,6 +41,8 @@ flowchart TD
 | Module | Responsibility |
 | --- | --- |
 | `src/adapters/planr/adapter.py` | Read WBS, relations, attributes, EPS and resolve schedule names |
+| `src/adapters/project_server/adapter.py` | Local Project Server catalog, tasks, hierarchy, standard fields and Tasklinks |
+| `tools/export_project_server.ps1` | Read-only paginated export with current-user Windows authentication and staged publication |
 | `src/canonical/model.py` | In-memory `ProjectSchedule`, items, versions and typed dependencies |
 | `src/workflows/schedule_actuality.py` | Deterministic due-date / progress-status findings |
 | `src/agent/context.py` | Canonical schedule array, shared analysis date, findings and optional user task |
@@ -56,7 +58,29 @@ flowchart TD
 
 ## Project identity, schedule facts and uncertainty
 
-`ProjectSchedule` includes `version_id`, human-readable name, items and *within-schedule* dependencies. A dataset must provide nonempty relations identifying a single version. EPS resolves schedule labels. Work references use (`version_id`, `item_id`); item codes are display identifiers and may repeat between schedules.
+`ProjectSchedule` includes `version_id`, human-readable name, items and *within-schedule* dependencies. A PLAN-R dataset must provide nonempty relations identifying a single version. EPS resolves PLAN-R schedule labels. Work references use (`version_id`, `item_id`); item codes are display identifiers and may repeat between schedules.
+
+Project Server uses `ProjectUid` as the compatibility `version_id`; it is not a separate
+version entity. `ProjectSchedule.source_system` defaults to `planr` and is set to
+`project_server` by its adapter. Run-level `projects[]` metadata includes this source and
+safe source-specific completeness/date/status semantics. `management_result` is unchanged.
+Older archived project metadata without source fields remains valid without migration.
+
+Task hierarchy is reconstructed from outline positions and validated levels, independently
+of project identity. Only standard mapped fields enter the model. Actual and custom fields
+never enter context or reports. Baseline dates map to target fields by business rule, without
+claiming approval. Unzoned server dates remain naive; only run/assessment times are UTC.
+Project Server statuses are computed from progress; they are not independent source facts.
+
+`ScheduleItem.is_external`, `source_version_id` and `external_item_id` preserve external-task
+identity. `ProjectSchedule.own_items` excludes external placeholders from owned counts.
+Existing checks skip external items before applying unchanged rules. Context lists owned
+work in `schedule` and external identities in `external_tasks`; issue validation accepts only
+owned IDs. Internal links use `ScheduleDependency`; external links retain whitelisted raw
+identity/lag fields in `external_dependencies`. No cross-project graph is constructed.
+Missing endpoints, ambiguous IDs and malformed hierarchy fail explicitly. Invalid progress
+remains absent and is counted in source quality metadata. Partial Tasklink exports are marked
+in context, with explicit prompt limitations on absence-of-links or impact conclusions.
 
 Each schedule gets its own deterministic findings; the model receives the full canonical schedules together and may also inspect items not flagged by Python. Current/target schedule dates must not be silently treated as actual dates or approved baseline dates. Parent/summary values may be aggregated or stale. Dependencies have supplied type and lag; critical-path effects are not derived.
 

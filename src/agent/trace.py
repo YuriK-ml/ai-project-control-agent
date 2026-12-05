@@ -46,7 +46,10 @@ def new_run(mode, schedules, findings, as_of_date, model, *, analysis_request=No
         "analysis_request": analysis_request if analysis_request is not None else "",
         "rag_mode": rag_mode if rag_mode is not None else ("auto" if mode == "agent" else "disabled"),
         "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
-        "status": "running", "projects": [{"version_id": s.version_id, "name": s.name} for s in schedules],
+        "status": "running", "projects": [
+            {"version_id": s.version_id, "name": s.name, "source_system": s.source_system, "metadata": s.metadata}
+            for s in schedules
+        ],
         "management_result": None,
         "control_findings": {s.version_id: [asdict(f) for f in findings.get(s.version_id, [])] for s in schedules},
         "metrics": {"llm_calls": 0, "rag_calls": 0, "input_tokens": None, "output_tokens": None,
@@ -125,24 +128,31 @@ def load_run(path: Path) -> dict:
         if not isinstance(data["projects"], list) or not data["projects"]:
             raise ValueError("Missing projects")
         for project in data["projects"]:
-            if set(project) != {"version_id", "name"} or any(
-                not isinstance(project[k], str) or not project[k].strip() for k in project
-            ):
+            if not {"version_id", "name"} <= set(project) or set(project) - {"version_id", "name", "source_system", "metadata"}:
+                raise ValueError("Invalid project metadata fields")
+            if any(not isinstance(project[k], str) or not project[k].strip() for k in ("version_id", "name")):
                 raise ValueError("Invalid project metadata")
+            if "source_system" in project and project["source_system"] not in ("planr", "project_server"):
+                raise ValueError("Invalid source system")
+            if "metadata" in project and not isinstance(project["metadata"], dict):
+                raise ValueError("Invalid source metadata")
         versions = [p["version_id"] for p in data["projects"]]
         if len(set(versions)) != len(versions):
             raise ValueError("Duplicate project metadata")
         if data["status"] == "completed":
             validate_saved_result(data["management_result"])
             if [{"version_id": p["version_id"], "name": p["name"]}
-                for p in data["management_result"]["projects"]] != data["projects"]:
+                for p in data["management_result"]["projects"]] != [
+                    {"version_id": p["version_id"], "name": p["name"]} for p in data["projects"]
+                ]:
                 raise ValueError("Result does not match run projects")
         elif data["management_result"] is not None:
             raise ValueError("Unsuccessful run must not publish management conclusions")
         if not isinstance(data["control_findings"], dict) or set(data["control_findings"]) != set(versions):
             raise ValueError("Invalid findings scope")
         finding_fields = {field.name for field in fields(ControlFinding)}
-        for findings in data["control_findings"].values():
+        source_by_version = {p["version_id"]: p.get("source_system") for p in data["projects"]}
+        for version_id, findings in data["control_findings"].items():
             if not isinstance(findings, list):
                 raise ValueError("Invalid findings")
             for finding in findings:
@@ -154,7 +164,10 @@ def load_run(path: Path) -> dict:
                     if finding[key] is not None and not isinstance(finding[key], str):
                         raise ValueError("Invalid finding text")
                 if finding["finish"] is not None:
-                    check_utc(finding["finish"])
+                    if source_by_version[version_id] == "project_server":
+                        datetime.fromisoformat(finding["finish"])
+                    else:
+                        check_utc(finding["finish"])
                 if type(finding["progress"]) not in (int, float) or not math.isfinite(finding["progress"]):
                     raise ValueError("Invalid finding progress")
                 if finding["days_overdue"] is not None and type(finding["days_overdue"]) is not int:
