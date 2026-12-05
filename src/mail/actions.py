@@ -1,17 +1,48 @@
-"""Persist human decisions and one-shot SMTP attempts, without Streamlit state."""
+"""Persist human decisions and explicitly approved SMTP attempts, without Streamlit state."""
 
 from copy import deepcopy
 from datetime import datetime, timezone
 from pathlib import Path
 
 from src.mail.recipients import load_recipients, validate_email
-from src.mail.smtp import send_email, smtp_settings
+from src.mail.smtp import send_email, smtp_settings, can_retry
 from src.mail.storage import DATA_DIRECTORY, file_lock, read_json, run_path, write_json
 
 
 ACTIONS_DIRECTORY = DATA_DIRECTORY / "letter_actions"
 EDITABLE_STATES = {"draft", "deferred"}
 STATES = EDITABLE_STATES | {"rejected", "sending", "sent", "send_failed", "send_unknown"}
+
+
+def is_editable(letter):
+    return letter["state"] in EDITABLE_STATES or (letter["state"] == "send_failed" and can_retry(letter["send_attempt"]))
+
+
+def _check_attempt(attempt):
+    required = {"started_at", "finished_at", "result", "error_type"}
+    if not isinstance(attempt, dict) or set(attempt) not in (required, required | {"stage", "retry_allowed"}):
+        raise ValueError()
+    _timestamp(attempt["started_at"])
+    if attempt["result"] not in ("pending", "accepted", "failed", "unknown"):
+        raise ValueError()
+    if attempt["result"] == "pending":
+        if attempt["finished_at"] is not None:
+            raise ValueError()
+    else:
+        _timestamp(attempt["finished_at"])
+    if attempt["error_type"] is not None and not isinstance(attempt["error_type"], str):
+        raise ValueError()
+    if "stage" in attempt:
+        if attempt["stage"] not in ("connect", "authenticate", "submit") or type(attempt["retry_allowed"]) is not bool:
+            raise ValueError()
+        if attempt["retry_allowed"] and not can_retry(attempt):
+            raise ValueError()
+
+
+def _keep_previous_attempt(letter):
+    if letter["send_attempt"] is not None:
+        letter.setdefault("previous_attempts", []).append(deepcopy(letter["send_attempt"]))
+        letter["send_attempt"] = None
 
 
 def _now():
@@ -38,7 +69,7 @@ def _initial(run, drafts):
         ids.add(version)
         letters.append({"version_id": version, "subject": draft["subject"], "body": draft["body"],
                         "recipient_id": None, "recipient_name": None, "recipient_email": None,
-                        "state": "draft", "decided_at": None, "send_attempt": None})
+                        "state": "draft", "decided_at": None, "send_attempt": None, "previous_attempts": []})
     if ids != set(expected):
         raise ValueError("Нужен один черновик для каждого графика анализа.")
     return {"run_id": run["run_id"], "letters": letters}
@@ -57,8 +88,16 @@ def load_actions(run, drafts, *, directory=None):
         if not isinstance(value["letters"], list) or len(value["letters"]) != len(initial["letters"]):
             raise ValueError()
         for letter in value["letters"]:
-            if set(letter) != set(initial["letters"][0]) or letter["state"] not in STATES:
+            required = set(initial["letters"][0]) - {"previous_attempts"}
+            if set(letter) not in (required, required | {"previous_attempts"}) or letter["state"] not in STATES:
                 raise ValueError()
+            previous = letter.get("previous_attempts", [])
+            if not isinstance(previous, list):
+                raise ValueError()
+            for attempt in previous:
+                _check_attempt(attempt)
+                if not can_retry(attempt):
+                    raise ValueError()
             if not isinstance(letter["subject"], str) or not isinstance(letter["body"], str):
                 raise ValueError()
             if letter["version_id"] in versions:
@@ -82,16 +121,8 @@ def load_actions(run, drafts, *, directory=None):
                 if attempt is not None:
                     raise ValueError()
             else:
-                if not isinstance(attempt, dict) or set(attempt) != {"started_at", "finished_at", "result", "error_type"}:
-                    raise ValueError()
-                _timestamp(attempt["started_at"])
+                _check_attempt(attempt)
                 if attempt["result"] != result or letter["recipient_id"] is None:
-                    raise ValueError()
-                if result != "pending":
-                    _timestamp(attempt["finished_at"])
-                elif attempt["finished_at"] is not None:
-                    raise ValueError()
-                if attempt["error_type"] is not None and not isinstance(attempt["error_type"], str):
                     raise ValueError()
         if versions != {l["version_id"] for l in initial["letters"]}:
             raise ValueError()
@@ -104,7 +135,7 @@ def _edit(value, version_id, subject, body, recipient_id, recipients_path):
     letter = next((l for l in value["letters"] if l["version_id"] == version_id), None)
     if letter is None:
         raise ValueError("Письмо не найдено в данном анализе.")
-    if letter["state"] not in EDITABLE_STATES:
+    if not is_editable(letter):
         raise ValueError("Это письмо уже обработано. Повторная отправка и изменение решения недоступны.")
     if not isinstance(subject, str) or any(c in subject for c in "\r\n") or not isinstance(body, str):
         raise ValueError("Тема должна быть одной строкой, текст письма — строкой.")
@@ -126,6 +157,7 @@ def record_decision(run, drafts, version_id, subject, body, recipient_id, decisi
     with file_lock(path):
         value = load_actions(run, drafts, directory=path.parent)
         letter = _edit(value, version_id, subject, body, recipient_id, recipients_path)
+        _keep_previous_attempt(letter)
         letter["state"] = decision
         write_json(path, value)
         return deepcopy(letter)
@@ -143,6 +175,7 @@ def approve_and_send(run, drafts, version_id, subject, body, recipient_id, *, di
         if recipient_id is None or not subject.strip() or not body.strip():
             raise ValueError("Для отправки выберите адресата, заполните тему и текст.")
         settings = smtp_settings(env)
+        _keep_previous_attempt(letter)
         letter["state"] = "sending"
         letter["send_attempt"] = {"started_at": _now(), "finished_at": None, "result": "pending", "error_type": None}
         # Reserve the one-shot action durably before any network side effect.

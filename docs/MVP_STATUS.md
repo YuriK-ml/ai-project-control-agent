@@ -19,7 +19,7 @@
 | Manual RAG mode | User-controlled retrieval of three regulatory snippets, enabled by default |
 | Corporate knowledge base | Approved DOCX ingestion, persistent local ChromaDB, embeddings and test search |
 | Letters | User-triggered Russian drafts from any saved manual/agent report; separate run-linked persistence, offline reopening, explicit human review and SMTP SSL submission |
-| Human mail decisions | Address book, persistent per-letter defer/reject/approve decisions, recipient snapshots and one-shot SMTP outcomes; no autonomous sending or retries |
+| Human mail decisions | Address book, persistent per-letter defer/reject/approve decisions, recipient snapshots and SMTP outcomes with explicit safe retries after proven non-acceptance; no autonomous sending or automatic retries |
 | Interfaces | Streamlit supports both modes; existing CLI remains manual-only |
 | Archive | Saved reports open without source fixtures, API keys or new model/retrieval calls; invalid files are isolated |
 | Tests | Automated tests for adapters, schedules, RAG, agent logic, trace, references, letters and UI behavior |

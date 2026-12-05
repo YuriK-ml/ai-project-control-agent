@@ -212,8 +212,13 @@ Changing the directory does not rewrite an already processed recipient snapshot.
 States are `draft`, `deferred`, `rejected`, `sending`, `sent`, plus `send_failed` and
 `send_unknown`. `sent` means the SMTP server accepted the message, **not guaranteed
 recipient delivery**. A durable `sending` reservation is written before networking.
-Interrupted/uncertain operations require manual checking; sent and attempted letters
-cannot be resent in the application. No automatic retries or reset/retry UI is provided.
+Interrupted/uncertain operations require manual checking and remain blocked, as do sent letters.
+A definite non-acceptance (including SMTP authentication refusal) permits editing and an
+explicit **«Повторить отправку»** click after fixing the cause. No automatic retries occur.
+New attempts record the SMTP phase and retry eligibility; older failures qualify only for
+unambiguous refusal types. Generic SMTP exceptions and timeouts after submission are not
+assumed safe. Previous failures and their timestamps remain in `previous_attempts` alongside
+the current `send_attempt`, in the same per-run action file.
 
 Mail logic lives in ordinary `src/mail/` Python functions, with no Streamlit dependency
 or session-state persistence. They can be reused by a future authorized server caller.

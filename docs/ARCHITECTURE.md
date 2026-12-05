@@ -181,8 +181,15 @@ locks release on process exit. Malformed records fail closed rather than trigger
 Before networking, approval persists `sending` with the exact final message and recipient.
 After a positive SMTP acceptance it records `sent`. A failure to persist the final result
 leaves `sending`, so refresh or process restart cannot duplicate submission. Explicit SMTP
-rejections are `send_failed`; a lost connection after submission is `send_unknown`. These,
-`sent`, `sending` and `rejected` are terminal in this UI; there is no resend/reset workflow.
+rejections are `send_failed`; a lost connection after submission is `send_unknown`. A failed
+letter is editable and explicitly retryable only when transport evidence proves non-acceptance:
+no message submission started, or a specific negative protocol reply was received. Generic
+SMTP errors/timeouts during submission remain uncertain. Legacy records without phase metadata
+qualify only by unambiguous refusal types such as SMTPAuthenticationError. `sent`, `sending`,
+`send_unknown`, unclassified failures and `rejected` remain blocked. There are no automatic
+retries or resets. Before a new explicitly approved attempt, the previous failure is retained
+in the letter’s `previous_attempts` list; `send_attempt` identifies the latest attempt.
+Deferral or rejection after a safe failure retains that same failure history.
 SMTP acceptance is not recipient-delivery confirmation. The saved recipient snapshot remains
 unchanged when an address-book entry is edited. Other letters retain independent decisions.
 

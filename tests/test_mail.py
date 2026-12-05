@@ -13,6 +13,7 @@ from src.agent.trace import new_run, save_run
 from src.mail.actions import load_actions, record_decision, approve_and_send
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
+from src.mail.smtp import can_retry
 from src.mail.storage import file_lock, write_json
 
 
@@ -85,6 +86,67 @@ class MailTest(unittest.TestCase):
         with self.assertRaises(ValueError): self.send()
         self.factory.assert_not_called()
 
+    def test_explicit_retry_after_auth_fix_preserves_error_time_and_final_edits(self):
+        self.client.login.side_effect = smtplib.SMTPAuthenticationError(535, b"Denied")
+        failed = self.send()
+        for _ in range(2): self.actions()
+        self.client.login.assert_called_once()
+        self.client.login.side_effect = None
+        recipient = save_recipient("Другой адресат", "other@example.test", path=self.book)
+        sent = approve_and_send(self.run, self.drafts, "v1", "Исправленная тема", "Новый текст", recipient["id"],
+                                directory=self.directory, recipients_path=self.book, env=ENV)
+        self.assertEqual(sent["state"], "sent")
+        self.assertEqual(sent["previous_attempts"], [failed["send_attempt"]])
+        self.assertEqual(sent["recipient_email"], recipient["email"])
+        self.assertEqual(str(self.client.send_message.call_args.args[0]["Subject"]), "Исправленная тема")
+        self.assertEqual(self.actions()["letters"][1]["state"], "draft")
+        self.assertEqual(self.send()["state"], "sent")
+        self.client.send_message.assert_called_once()
+        for path, data in self.originals.items(): self.assertEqual(path.read_bytes(), data)
+
+    def test_failed_attempt_survives_deferral_and_another_explicit_approval(self):
+        self.client.login.side_effect = smtplib.SMTPAuthenticationError(535, b"Denied")
+        failed = self.send()
+        deferred = self.decision(recipient=self.recipient["id"])
+        self.assertEqual(deferred["previous_attempts"], [failed["send_attempt"]])
+        self.client.login.side_effect = None
+        self.assertEqual(self.send()["previous_attempts"], [failed["send_attempt"]])
+
+    def test_legacy_auth_error_can_retry_but_unclassified_old_failure_cannot(self):
+        self.client.login.side_effect = smtplib.SMTPAuthenticationError(535, b"Denied")
+        self.send()
+        path = self.directory / (self.run["run_id"] + ".json")
+        value = self.actions()
+        value["letters"][0].pop("previous_attempts")
+        value["letters"][0]["send_attempt"].pop("stage")
+        value["letters"][0]["send_attempt"].pop("retry_allowed")
+        write_json(path, value)
+        self.assertTrue(can_retry(self.actions()["letters"][0]["send_attempt"]))
+        for error_type in ("SMTPException", "TimeoutError", "SMTPDataError"):
+            value["letters"][0]["send_attempt"]["error_type"] = error_type
+            write_json(path, value)
+            with self.subTest(error_type=error_type), self.assertRaises(ValueError): self.send()
+        self.client.login.assert_called_once()
+
+    def test_protocol_phase_separates_safe_failures_from_unknown_submissions(self):
+        for error, safe in ((TimeoutError(), False), (smtplib.SMTPException("unknown"), False),
+                            (smtplib.SMTPResponseException(550, b"Unknown phase"), False),
+                            (smtplib.SMTPDataError(451, b"Rejected data"), True),
+                            (smtplib.SMTPSenderRefused(550, b"Rejected sender", "sender@example.test"), True),
+                            (smtplib.SMTPDataError(250, b"Not a negative response"), False)):
+            with self.subTest(error=type(error).__name__, safe=safe):
+                # Each independent saved letter set starts with no previous attempt.
+                path = self.directory / (self.run["run_id"] + ".json")
+                path.unlink(missing_ok=True)
+                self.client.send_message.side_effect = error
+                result = self.send()
+                self.assertEqual(can_retry(result["send_attempt"]), safe)
+                self.assertEqual(result["state"], "send_failed" if safe else "send_unknown")
+        self.client.send_message.side_effect = None
+        path.unlink()
+        self.client.login.side_effect = TimeoutError()
+        self.assertTrue(can_retry(self.send()["send_attempt"]))
+
     def test_approval_sends_edited_message_to_exactly_one_chosen_recipient(self):
         sent = self.send()
         self.assertEqual(sent["state"], "sent")
@@ -137,7 +199,7 @@ class MailTest(unittest.TestCase):
         self.client.send_message.assert_not_called()
         text = (self.directory / (self.run["run_id"] + ".json")).read_text(encoding="utf-8")
         self.assertNotIn(ENV["SMTP_PASSWORD"], text); self.assertNotIn("PRIVATE-SERVER-ERROR", text)
-        with self.assertRaises(ValueError): self.send()
+        self.assertTrue(can_retry(result["send_attempt"]))
 
     def test_uncertain_network_result_is_saved_and_not_retried(self):
         self.client.send_message.side_effect = smtplib.SMTPServerDisconnected("Synthetic connection lost")

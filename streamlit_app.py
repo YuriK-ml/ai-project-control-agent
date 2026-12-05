@@ -15,7 +15,7 @@ from src.agent.letters import generate_letters, load_letters
 from src.agent.runner import run_agent
 from src.agent.result import replace_version_ids
 from src.agent.trace import list_runs
-from src.mail.actions import load_actions, record_decision, approve_and_send, EDITABLE_STATES
+from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
 from src.workflows.schedule_actuality import check_schedule_actuality
@@ -231,26 +231,30 @@ def render_letter_actions(run, drafts):
     labels = {"draft": "Черновик", "deferred": "Отложено", "rejected": "Отклонено",
               "sending": "Отправка начата; результат требует ручной проверки",
               "sent": "SMTP-сервер принял письмо; доставка получателю не подтверждена",
-              "send_failed": "Ошибка SMTP. Повторная отправка не предусмотрена",
+              "send_failed": "Отправка не выполнена. Можно исправить причину и повторить",
               "send_unknown": "Результат отправки неопределён. Требуется ручная проверка; повторная отправка заблокирована"}
     for letter in actions["letters"]:
         version = letter["version_id"]
         key = run["run_id"] + "_" + version
         st.subheader(names[version])
         st.caption("Источник: " + {"planr": "PLAN-R", "project_server": "Microsoft Project Server"}.get(sources[version], "не сохранён"))
-        st.text("Состояние: " + labels[letter["state"]])
+        editable = is_editable(letter)
+        status = labels[letter["state"]]
+        if letter["state"] == "send_failed" and not editable:
+            status = "Безопасность повторной отправки не подтверждена. Требуется ручная проверка; повтор заблокирован"
+        st.text("Состояние: " + status)
         if letter["decided_at"]:
             st.caption("Решение UTC: " + letter["decided_at"])
-        if letter["state"] not in EDITABLE_STATES:
+        attempts = letter.get("previous_attempts", []) + ([letter["send_attempt"]] if letter["send_attempt"] else [])
+        for attempt in attempts:
+            st.caption("Попытка SMTP UTC: " + attempt["started_at"] + " · результат: " + attempt["result"])
+            if attempt["finished_at"]:
+                st.caption("Результат зафиксирован UTC: " + attempt["finished_at"])
+            if attempt["error_type"]:
+                st.caption("Тип ошибки: " + attempt["error_type"])
+        if not editable:
             if letter["recipient_id"]:
                 st.text("Адресат: " + letter["recipient_name"] + " — " + letter["recipient_email"])
-            attempt = letter["send_attempt"]
-            if attempt:
-                st.caption("Попытка SMTP UTC: " + attempt["started_at"] + " · результат: " + attempt["result"])
-                if attempt["finished_at"]:
-                    st.caption("Результат зафиксирован UTC: " + attempt["finished_at"])
-                if attempt["error_type"]:
-                    st.caption("Тип ошибки: " + attempt["error_type"])
             st.code(f"Тема: {letter['subject']}\n\n{letter['body']}", language=None, wrap_lines=True)
             continue
         subject = st.text_input("Тема письма", value=letter["subject"], key="mail_subject_" + key)
@@ -267,7 +271,7 @@ def render_letter_actions(run, drafts):
         with reject:
             rejected = st.button("Отклонить", key="mail_reject_" + key)
         with send:
-            approved = st.button("Согласовать и отправить", key="mail_send_" + key,
+            approved = st.button("Повторить отправку" if attempts else "Согласовать и отправить", key="mail_send_" + key,
                                  disabled=not smtp_ready or selected is None or not subject.strip() or not body.strip())
         if deferred or rejected or approved:
             try:
