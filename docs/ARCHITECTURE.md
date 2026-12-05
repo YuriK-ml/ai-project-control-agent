@@ -30,7 +30,8 @@ flowchart TD
     V --> R[Structured management issues and summary]
     R --> T[Run ID and JSON trace]
     MA --> F[Shared management result]
-    F -->|User action| L[Separate letter drafts]
+    F -->|User action| L[Saved project letter drafts]
+    R -->|User action| L
     R --> H[Human review]
     L --> H
 ```
@@ -48,7 +49,7 @@ flowchart TD
 | `src/agent/result.py` | Strict management-result contract, evidence-identity validation and text rendering |
 | `src/agent/trace.py` | Technical / semantic events, token counts, status, per-run JSON |
 | `src/agent/analyzer.py` | Existing one-request manual analysis |
-| `src/agent/letters.py` | Separate project-scoped letters from the manual result |
+| `src/agent/letters.py` | Project-scoped drafts from any saved report; separate immutable-run-linked draft files |
 | `src/rag/` | DOCX extraction, embeddings, ChromaDB index and retrieval |
 | `streamlit_app.py` | Both modes, knowledge-base panel, display and manual actions |
 | `app.py` | Existing manual command-line analysis; not the agent-loop CLI |
@@ -92,7 +93,7 @@ success. Cross-project issues are not supported. Both modes use `src/agent/resul
 
 Every manual or agent run produces `data/analysis_runs/<run_id>.json` with analysis date, selected project identities, UTC timestamps, status, `management_result`, exact version-grouped `control_findings`, metrics and applicable technical/semantic events. No duplicate text result or full source schedules/documents are persisted. Missing usage metrics are null; LLM token totals exclude unavailable embedding usage. Writes flush and atomically replace a temporary file. This file is **a per-run trace**, not a database of stable problem identities or longitudinal project status. The trace directory is Git-ignored.
 
-The UI stores the current result in `st.session_state`. The manual mode separately stores the latest manual result and draft letters in session state. The local ChromaDB regulatory index persists between sessions.
+The UI stores the current result in `st.session_state`. Manual and agent results remain separate session snapshots; letters are loaded from their own run-linked JSON files. The local ChromaDB regulatory index persists between sessions.
 
 No PostgreSQL persistence, problem-state lifecycle, approval ledger, multi-run deduplication or automatic follow-up exists yet.
 
@@ -100,13 +101,30 @@ The shared Streamlit renderer displays current and archived management results. 
 **«Архив анализов»** view reads only validated new-format JSON, newest first, before any
 fixture loading or knowledge-base initialization. It needs no API key or source schedule.
 Corrupt files are isolated. Old `data/agent_runs/` files are neither migrated nor deleted.
-Diagnostics remain in JSON rather than the main report. Archive viewing cannot draft letters.
+Diagnostics remain in JSON rather than the main report. Archive viewing may explicitly request draft letters using only its saved JSON; viewing alone never calls a model.
+
+New run metadata also records the exact `analysis_request` and configured `rag_mode`
+(manual `enabled`/`disabled`, agent `auto`), separately from measured RAG call counts.
+One shared report header displays these values. `load_run()` accepts older current-format
+reports lacking either parameter without populating guesses or rewriting files.
 
 ## Manual mode (retained compatibility)
 
 The manual `analyze_project()` performs a single model request using the same schema and validation as the agent. RAG is enabled by default in the UI, can be disabled, retrieves up to three fragments and must succeed for a RAG-enabled manual run. Simple service events and real metrics are saved without manufacturing an agent trace.
 
-After a successful manual analysis, **«Подготовить письма»** makes a separate model call to produce project-specific drafts. Multi-version observations are excluded from individual letter inputs to prevent accidental cross-project contamination. Drafts remain unsent.
+The shared **«Письма по проектам»** section is used for completed manual and agent reports,
+including archive views. **«Подготовить письма»** makes a separate model call only if drafts
+are absent. `generate_letters(run)` accepts the saved report rather than canonical schedules.
+Each project receives only its own saved assessment, issues and control findings. No PLAN-R
+reads, schedule reanalysis or RAG searches are performed. Missing evidence leads to a request
+for clarification, not invented facts. The original analysis JSON is never rewritten.
+
+Drafts persist atomically as `data/analysis_letters/<run_id>.json`, with `run_id`, UTC
+`prepared_at`, model, measured input/output/total tokens (null when unavailable), and a
+complete list of version-scoped letters with Python-confirmed names, subjects and bodies.
+A short-lived per-run lock prevents simultaneous duplicate generation. Existing sets are
+validated and read before checking API access; no regeneration or delivery is implemented.
+Invalid sets are reported without overwriting them or changing the source report.
 
 ## Corporate RAG and security
 

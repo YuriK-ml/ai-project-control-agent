@@ -81,24 +81,24 @@ class AnalysisArchiveTest(unittest.TestCase):
         value=save_run(value,self.directory)
         self.assertEqual(load_run(self.directory/(value["run_id"]+".json"))["status"],"failed")
 
-    def test_archive_works_without_source_files_key_or_calls_and_never_offers_letters(self):
+    def test_archive_works_without_source_files_key_or_calls_and_offers_explicit_letters(self):
         value=save_run(self.run_record(),self.directory)
         st=MagicMock();st.session_state={}
         spec=importlib.util.spec_from_file_location("archive_ui",Path(__file__).resolve().parents[1]/"streamlit_app.py")
         ui=importlib.util.module_from_spec(spec)
         with patch.dict("sys.modules",{"streamlit":st}):spec.loader.exec_module(ui)
-        st.radio.return_value="Архив анализов";st.selectbox.return_value=value["run_id"]
+        st.radio.return_value="Архив анализов";st.selectbox.return_value=value["run_id"];st.button.return_value=False
         with patch.dict(os.environ,{},clear=True),patch.object(ui,"load_dotenv"),patch.object(
             ui,"load_schedule_names") as names,patch.object(ui,"load_project_schedule") as load,patch.object(
             ui,"render_knowledge_base") as kb,patch.object(ui,"analyze_project") as analyze,patch.object(
-            ui,"run_agent") as agent,patch.object(ui,"generate_letters") as letters,patch(
+            ui,"run_agent") as agent,patch.object(ui,"load_letters",return_value=None),patch.object(ui,"generate_letters") as letters,patch(
             "openai.OpenAI") as api,patch("src.rag.search.search") as search,patch.object(
             ui,"list_runs",side_effect=lambda p:list_runs(self.directory)) as listing,patch.object(
             ui,"__file__",str(self.directory/"streamlit_app.py")):
             ui.main()
         for unused in (names,load,kb,analyze,agent,letters,api,search):unused.assert_not_called()
         st.markdown.assert_any_call(value["management_result"]["summary"])
-        st.button.assert_not_called();st.dataframe.assert_not_called()
+        st.button.assert_called_once_with("Подготовить письма",key="letters_"+value["run_id"]);st.dataframe.assert_not_called()
         self.assertEqual(listing.call_args.args[0].name,"analysis_runs")
         label=st.selectbox.call_args.kwargs["format_func"](value["run_id"])
         self.assertIn("Ручной",label)
@@ -145,3 +145,21 @@ class AnalysisArchiveTest(unittest.TestCase):
         self.assertEqual(runs[0]["status"], "failed")
         self.assertEqual(runs[0]["metrics"]["llm_calls"], 0)
         self.assertIsNone(runs[0]["management_result"])
+
+    def test_older_reports_without_parameters_remain_readable_and_unchanged(self):
+        value=self.run_record()
+        value.pop("analysis_request");value.pop("rag_mode")
+        value=save_run(value,self.directory)
+        path=self.directory/(value["run_id"]+".json");before=path.read_bytes()
+        loaded=load_run(path)
+        self.assertNotIn("analysis_request",loaded)
+        self.assertNotIn("rag_mode",loaded)
+        self.assertEqual(path.read_bytes(),before)
+
+    def test_invalid_new_parameters_are_rejected_without_affecting_other_reports(self):
+        value=save_run(self.run_record(),self.directory)
+        path=self.directory/(value["run_id"]+".json")
+        for key,bad in (("analysis_request",None),("rag_mode","auto"),("rag_mode","unknown")):
+            invalid=deepcopy(value);invalid[key]=bad
+            path.write_text(json.dumps(invalid),encoding="utf-8")
+            with self.assertRaises(ValueError):load_run(path)

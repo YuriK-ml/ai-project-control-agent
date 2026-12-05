@@ -159,6 +159,19 @@ class MultiScheduleTest(unittest.TestCase):
         self.assertEqual(options["instructions"],baseline["instructions"])
         self.assertEqual(len(json.loads(options["input"])["schedules"]),2)
 
+    def test_exact_task_and_configured_rag_mode_are_saved_separately_from_search_count(self):
+        for enabled in (False, True):
+            for request in (None, "", "  Проверить сроки\nбез догадок  "):
+                with self.subTest(enabled=enabled, request=request), patch("src.rag.index.VectorIndex"), patch(
+                    "src.rag.search.search", return_value=[{"source": "Synthetic.docx", "text": "Evidence"}]
+                ):
+                    result = self.invoke(report(["v1", "v2"]), use_rag=enabled, analysis_request=request)
+                self.assertEqual(result["analysis_request"], request if request is not None else "")
+                self.assertEqual(result["rag_mode"], "enabled" if enabled else "disabled")
+                self.assertEqual(result["metrics"]["rag_calls"], int(enabled))
+                stored = json.loads((self.directory / (result["run_id"] + ".json")).read_text(encoding="utf-8"))
+                self.assertEqual(stored["analysis_request"], result["analysis_request"])
+
     def test_empty_or_duplicate_selection_fails_before_request(self):
         for chosen in ([],[self.schedules[0],self.schedules[0]]):
             with self.assertRaises(ValueError): self.invoke({},chosen)

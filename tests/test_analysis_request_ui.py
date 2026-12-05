@@ -34,8 +34,14 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.manual_run=self.make_run("manual");self.agent_run=self.make_run("agent")
         self.analyze=self.stack.enter_context(patch.object(self.ui,"analyze_project",return_value=self.manual_run))
         self.agent=self.stack.enter_context(patch.object(self.ui,"run_agent",return_value=self.agent_run))
-        self.letters=self.stack.enter_context(patch.object(self.ui,"generate_letters",return_value=[
-            {"version_id":"v1","subject":"Уточнение","body":"Добрый день!"}]))
+        self.letter_sets={}
+        self.saved_letters=self.stack.enter_context(patch.object(self.ui,"load_letters",side_effect=lambda r:self.letter_sets.get(r["run_id"])))
+        def generate(run):
+            value={"run_id":run["run_id"],"prepared_at":"2026-12-05T00:00:00+00:00","letters":[
+                {"version_id":"v1","name":"Project 1","subject":"Уточнение","body":"Добрый день!"}]}
+            self.letter_sets[run["run_id"]]=value
+            return value
+        self.letters=self.stack.enter_context(patch.object(self.ui,"generate_letters",side_effect=generate))
         self.api=self.stack.enter_context(patch("openai.OpenAI"))
         self.search=self.stack.enter_context(patch("src.rag.search.search"))
 
@@ -67,29 +73,34 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
             self.st.checkbox.assert_any_call("Использовать RAG (корпоративные регламенты)",value=True)
         self.assertEqual(self.check.call_count,4)
 
-    def test_both_modes_use_same_renderer_and_keep_independent_state_and_letters(self):
+    def test_both_modes_use_same_renderer_and_have_independent_saved_letters(self):
         with patch.object(self.ui,"render_management_result") as display:
             self.render("Провести анализ")
             display.assert_called_with(self.manual_run["management_result"])
             manual=self.st.session_state["project_analysis"]
             self.render("Подготовить письма")
-            drafts=self.st.session_state["project_letters"]
+            self.letters.assert_called_once_with(self.manual_run)
             self.render("Агентный контроль (экспериментальный)")
             display.assert_called_with(self.agent_run["management_result"])
             self.assertIs(self.st.session_state["project_analysis"],manual)
-            self.assertIs(self.st.session_state["project_letters"],drafts)
-            self.assertNotIn("Подготовить письма",[c.args[0] for c in self.st.button.call_args_list])
+            self.assertIn("Подготовить письма",[c.args[0] for c in self.st.button.call_args_list])
+            self.render("Подготовить письма")
+            self.letters.assert_called_with(self.agent_run)
+            self.assertEqual(len(self.letter_sets),2)
             self.agent.assert_called_once()
             self.assertEqual(self.agent.call_args.kwargs,{"terminal_output":False,"analysis_request":""})
 
-    def test_letter_reruns_reuse_saved_manual_result_and_do_not_reanalyze(self):
+    def test_letter_reruns_reuse_saved_set_without_reanalysis_or_regeneration(self):
         self.render("Провести анализ")
         manual=self.st.session_state["project_analysis"]
-        for action in ("Подготовить письма",None,"Подготовить письма"):
+        self.render("Подготовить письма")
+        for action in (None,"Подготовить письма",None):
             self.render(action)
+            self.assertNotIn("Подготовить письма",[c.args[0] for c in self.st.button.call_args_list])
+            self.st.code.assert_called_once()
         self.analyze.assert_called_once();self.assertEqual(self.load.call_count,3)
-        self.letters.assert_called_with(self.schedules,manual["findings"],self.manual_run["management_result"],self.day)
-        self.st.code.assert_called_once()
+        self.letters.assert_called_once_with(self.manual_run)
+        self.letter_sets.clear()
         self.letters.side_effect=RuntimeError("offline")
         self.render("Подготовить письма")
         self.assertIs(self.st.session_state["project_analysis"],manual)
@@ -137,3 +148,30 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.render("Агентный контроль (экспериментальный)");agent=self.st.session_state["agent_run"]
         self.rag=False;self.render();self.assertIs(self.st.session_state["agent_run"],agent)
         self.assertNotIn("project_analysis",self.st.session_state)
+
+    def test_header_parameters_are_shared_exact_and_legacy_values_are_not_guessed(self):
+        run=self.manual_run
+        run.update(analysis_request="  Проверить сроки\nбез догадок  ",rag_mode="enabled")
+        self.render("Провести анализ")
+        self.st.text.assert_any_call("Задача анализа: " + run["analysis_request"])
+        self.st.text.assert_any_call("Режим RAG: Включён")
+        self.st.text.assert_any_call("Режим: Ручной")
+        self.st.text.assert_any_call("Графики: Project 1; Project 2; Project 3")
+        self.st.text.assert_any_call("Дата анализа: " + run["analysis_date"])
+        del run["analysis_request"];del run["rag_mode"]
+        self.st.reset_mock();self.ui.render_analysis_run(run)
+        self.st.text.assert_any_call("Задача анализа не сохранена.")
+        self.st.text.assert_any_call("Режим RAG: Не сохранён")
+        self.assertNotIn("analysis_request",run)
+        run["analysis_request"]=""
+        self.st.reset_mock();self.ui.render_analysis_run(run)
+        self.st.text.assert_any_call("Стандартный анализ")
+
+    def test_user_text_is_passed_without_trimming_and_corrupt_letters_do_not_start_api(self):
+        self.request="  Проверить сроки\n  "
+        self.render("Провести анализ")
+        self.assertEqual(self.analyze.call_args.kwargs["analysis_request"],self.request)
+        self.saved_letters.side_effect=RuntimeError("Invalid draft set")
+        self.render("Подготовить письма")
+        self.st.error.assert_called_once()
+        self.letters.assert_not_called()

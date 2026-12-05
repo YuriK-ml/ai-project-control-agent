@@ -8,3 +8,4 @@ __pycache__/
 /data/chroma_db/
 /data/agent_runs/
 /data/analysis_runs/
+/data/analysis_letters/

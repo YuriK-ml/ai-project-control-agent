@@ -4,7 +4,7 @@
 
 AI Project Control Agent is an intelligent control layer over existing project-management systems (PMIS). It inspects one or several project schedules, identifies management-significant conditions, explains uncertainty and recommends follow-up actions. It does **not** replace the source PMIS.
 
-The working MVP includes a **tool-using Project Agent** built with the OpenAI Responses API, plus a separate, retained **manual analysis and letter-drafting workflow** in Streamlit. The Project Agent is the operational core of the envisioned **AI Project Control Platform**, a multi-level analytical layer for projects, programs, portfolios and PMOs. The higher levels are a product direction, **not** an implemented multi-agent system.
+The working MVP includes a **tool-using Project Agent** built with the OpenAI Responses API, plus a separate, retained **manual analysis workflow** and report-based draft letters in Streamlit. The Project Agent is the operational core of the envisioned **AI Project Control Platform**, a multi-level analytical layer for projects, programs, portfolios and PMOs. The higher levels are a product direction, **not** an implemented multi-agent system.
 
 ## Implemented capabilities
 
@@ -15,7 +15,7 @@ The working MVP includes a **tool-using Project Agent** built with the OpenAI Re
 - **Agent control:** run a bounded LLM/tool loop; the model decides whether and when to call `search_regulations` rather than requiring the user to enable RAG for this mode.
 - Return a validated management result with a schedule-level summary and structured issues: evidence, management assessment, priority and rationale, uncertainty, proposed action, and supported regulatory references.
 - Persist per-run JSON traces with a run ID, tool and model events, tokens, status and structured findings under `data/analysis_runs/`.
-- **Manual analysis:** produce the same project-scoped management result with one LLM request, optionally include user-enabled regulatory retrieval, then prepare separate Russian email drafts on demand. Drafts are for review/copying, not delivery.
+- **Manual analysis:** produce the same project-scoped management result with one LLM request, optionally include user-enabled regulatory retrieval, then optionally prepare project-specific drafts from that saved report. Drafts are for review/copying, not delivery.
 - Build and query a locally persisted corporate DOCX knowledge base using OpenAI embeddings and ChromaDB.
 
 The current agent toolset contains **one read-only tool**, `search_regulations`. Additional checks, asking participants for information, approval workflows, sending messages and writing to PMIS are **not implemented**. Cross-schedule dependencies and shared-resource impact are not yet validated as end-to-end analytical functions.
@@ -87,6 +87,7 @@ data/
     approved-regulation.docx
   chroma_db/
   analysis_runs/
+  analysis_letters/
 ```
 
 The current UI knows the three configured schedule directories (`schedule_01`–`schedule_03`). Each dataset must include nonempty relations with exactly one distinct `versionId`. Schedule names are resolved via EPS. The canonical model can accept multiple schedules, but unbounded scale is not established: large inputs may exceed model context or cost limits. PLAN-R data are currently loaded from local JSON exports, not by a verified live synchronization service.
@@ -108,17 +109,30 @@ The implementation caps runs at **8 LLM requests** and **3 regulatory searches**
 
 1. Select schedules and date; **«Использовать RAG (корпоративные регламенты)»** is enabled by default and can be disabled for debugging.
 2. Click **«Провести анализ»** and review the unified result: `summary`, `overall_actions` and `projects[]`.
-3. Optionally click **«Подготовить письма»** to generate separate drafts from the saved manual analysis. Check wording before copying or sending outside the application.
+3. Optionally click **«Подготовить письма»** to generate separate drafts from the saved analysis. Check wording before copying or sending outside the application.
 
-Manual RAG retrieval is user-controlled and blocks that analysis when required evidence cannot be obtained. Letter generation **does not** run in the agent-mode result path.
+Manual RAG retrieval is user-controlled and blocks that analysis when required evidence cannot be obtained. Letters are a separate explicit action available after either mode; the agent loop never generates them autonomously.
 
 ### Saved analysis archive
 
 Switch **«Просмотр»** to **«Архив анализов»** and select a saved run (newest first).
 The archive renders the same complete management report without model/retrieval calls or
 reading schedule exports. Neither source fixtures nor an API key are needed for viewing.
-Invalid files are reported individually; other reports remain accessible. Letters can only
-be drafted from the current manual workflow, never from archived reports.
+Invalid files are reported individually; other reports remain accessible. The same **«Письма по проектам»** section is available for current and archived reports in either mode.
+Click **«Подготовить письма»** only when a set has not yet been saved. Generation uses the saved
+JSON alone: no source schedule exports, reanalysis or additional RAG searches. One draft per
+project is saved in `data/analysis_letters/<run_id>.json`, separately from the immutable report.
+The draft set contains its source run ID, UTC preparation time, model, available token counts
+and letters with confirmed project names, subjects and bodies. Reopening or refreshing reads
+existing drafts without an API key or another model call; regeneration is not offered. Drafts
+remain unsent and are intended for copying and human review.
+
+Report headers show the analysis date, execution timestamps in UTC, mode, project names,
+user task and configured RAG mode. New runs preserve the exact `analysis_request` (empty
+string for the standard analysis) and `rag_mode`: `enabled`/`disabled` for manual runs,
+`auto` for agent runs. This setting is separate from the measured `metrics.rag_calls`.
+Older reports without these fields remain readable without migration or rewriting;
+missing parameters are explicitly shown as not saved rather than inferred.
 
 Each new manual or agent analysis writes one atomic JSON file in `data/analysis_runs/`.
 It contains run metadata, selected project identities, the shared `management_result`,

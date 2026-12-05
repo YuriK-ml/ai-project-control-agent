@@ -183,6 +183,16 @@ class AgentRunnerTest(unittest.TestCase):
         self.assertNotIn("never-log-this-secret", task["analysis_request"])
         self.assertLessEqual(len(task["analysis_request"]),301)
 
+    def test_exact_task_and_auto_mode_persist_even_when_agent_does_not_search(self):
+        for request in (None, "", "  Проверить сроки\nбез догадок  "):
+            with self.subTest(request=request):
+                result = self.invoke(iter([response()]), analysis_request=request)
+            self.assertEqual(result["analysis_request"], request if request is not None else "")
+            self.assertEqual(result["rag_mode"], "auto")
+            self.assertEqual(result["metrics"]["rag_calls"], 0)
+            stored = json.loads((self.directory / (result["run_id"] + ".json")).read_text(encoding="utf-8"))
+            self.assertEqual(stored["analysis_request"], result["analysis_request"])
+
     def test_bad_context_and_missing_key_do_not_call_api(self):
         result = self.invoke(iter([]), schedules=[])
         self.assertEqual(result["status"], "failed")

@@ -58,7 +58,8 @@ def analyze_project(
     context = build_context(schedules, findings, as_of_date, analysis_request=analysis_request)
     if normative_context is not None and not normative_context.strip():
         raise ValueError("Нормативный контекст пуст. Анализ с RAG невозможен.")
-    run = new_run("manual", schedules, findings, as_of_date, MODEL)
+    run = new_run("manual", schedules, findings, as_of_date, MODEL,
+                  analysis_request=analysis_request, rag_mode="enabled" if use_rag else "disabled")
     directory = trace_directory or Path(__file__).resolve().parents[2] / "data/analysis_runs"
     fragments = []
     try:

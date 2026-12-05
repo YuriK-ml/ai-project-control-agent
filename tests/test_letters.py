@@ -9,7 +9,10 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
-from src.agent.letters import generate_letters
+from src.agent.letters import generate_letters, load_letters
+from src.agent.trace import new_run, save_run
+import tempfile
+from copy import deepcopy
 from report_helpers import report, issue
 from src.agent.result import validate_result
 from src.canonical.model import ProjectSchedule, ScheduleItem
@@ -44,100 +47,142 @@ def draft(schedule):
 
 class LetterGeneratorTest(unittest.TestCase):
     def setUp(self):
-        self.date = date(2026, 11, 14)
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.directory = self.root / "letters"
         self.schedules = synthetic_schedules()
-        self.findings = {
-            schedule.version_id: check_schedule_actuality(schedule.items, self.date)
-            for schedule in self.schedules
-        }
-        self.analysis = validate_result(json.dumps(report([s.version_id for s in self.schedules])), self.schedules, [])
+        self.date = date(2026, 11, 14)
         self.sdk = ModuleType("openai")
         self.sdk.APIError = RuntimeError
         self.sdk.OpenAI = MagicMock()
         self.create = self.sdk.OpenAI.return_value.__enter__.return_value.responses.create
 
-    def invoke(self, schedules=None):
-        with patch.dict(sys.modules, {"openai": self.sdk}), patch.dict(
-            os.environ, {"OPENAI_API_KEY": "test"}
-        ):
-            return generate_letters(
-                self.schedules if schedules is None else schedules,
-                self.findings, self.analysis, self.date,
-            )
+    def saved_run(self, mode="manual", count=3, with_issues=True):
+        chosen = self.schedules[:count]
+        findings = {s.version_id: check_schedule_actuality(s.items, self.date) for s in chosen}
+        run = new_run(mode, chosen, findings, self.date, "original-analysis-model")
+        run["management_result"] = validate_result(json.dumps(report(
+            [s.version_id for s in chosen],
+            [issue(s.version_id, "shared-id", "A-1") for s in chosen] if with_issues else []
+        )), chosen, [])
+        run["status"] = "completed"
+        return save_run(run, self.root / "runs")
 
-    def test_one_or_three_letters_with_one_request_and_isolated_project_inputs(self):
-        self.analysis = validate_result(json.dumps(report([s.version_id for s in self.schedules], [
-            issue(s.version_id, "shared-id", "A-1") for s in self.schedules
-        ])), self.schedules, [])
-        for count in (1, 3):
-            schedules = self.schedules[:count]
-            self.create.reset_mock()
-            self.create.return_value = SimpleNamespace(
-                status="completed",
-                output_text=json.dumps({"letters": [draft(s) for s in reversed(schedules)]}),
-            )
-            with self.subTest(count=count), patch(
-                "src.agent.analyzer.analyze_project"
-            ) as analyze, patch(
-                "src.workflows.schedule_actuality.check_schedule_actuality"
-            ) as check, patch("src.rag.search.search") as retrieve:
-                result = self.invoke(schedules)
-                self.create.assert_called_once()
-                analyze.assert_not_called()
-                check.assert_not_called()
-                retrieve.assert_not_called()
-                self.assertEqual([letter["version_id"] for letter in result],
-                                 [schedule.version_id for schedule in schedules])
-                payload = json.loads(self.create.call_args.kwargs["input"])
-                for schedule, project, letter in zip(schedules, payload["projects"], result):
-                    self.assertEqual(project["version_id"], schedule.version_id)
-                    self.assertEqual(project["referenced_items"][0]["name"],
-                                     schedule.items[0].name)
-                    self.assertEqual(project["findings"][0]["name"], schedule.items[0].name)
-                    self.assertEqual(len(project["analysis"]["issues"]), 1)
-                    encoded = json.dumps(project, ensure_ascii=False)
-                    self.assertNotIn("Общий вывод", encoded)
-                    for other in self.schedules:
-                        if other.version_id != schedule.version_id:
-                            self.assertNotIn(other.name, encoded)
-                            self.assertNotIn(other.name, letter["subject"] + letter["body"])
-                options = self.create.call_args.kwargs
-                self.assertFalse(options["store"])
-                self.assertTrue(options["text"]["format"]["strict"])
+    def invoke(self, run):
+        with patch.dict(sys.modules, {"openai": self.sdk}), patch.dict(os.environ, {"OPENAI_API_KEY": "test"}):
+            return generate_letters(run, directory=self.directory)
 
-    def test_no_findings_or_analysis_passes_no_invented_items(self):
-        self.findings["v1"] = []
+    def reply(self, count=3):
         self.create.return_value = SimpleNamespace(
-            status="completed", output_text=json.dumps({"letters": [{
-                "version_id": "v1", "subject": "Результат проверки проекта «Альфа»",
-                "body": "Добрый день!\nПо представленным данным существенных замечаний не выявлено.",
-            }]}),
+            status="completed", output_text=json.dumps({"letters": [draft(s) for s in reversed(self.schedules[:count])]}),
+            usage=SimpleNamespace(input_tokens=20, output_tokens=10, total_tokens=30),
         )
-        self.invoke(self.schedules[:1])
-        project = json.loads(self.create.call_args.kwargs["input"])["projects"][0]
-        self.assertEqual(project["referenced_items"], [])
-        self.assertEqual(project["findings"], [])
-        self.assertEqual(project["analysis"]["issues"], [])
 
-    def test_invalid_incomplete_duplicate_or_unknown_letters_are_rejected(self):
-        for letters in (
-            [],
-            [draft(self.schedules[0])] * 3,
-            [dict(draft(s), version_id="unknown") for s in self.schedules],
-            [dict(draft(s), subject="") for s in self.schedules],
-            [dict(draft(s), body="Wrong greeting") for s in self.schedules],
-        ):
+    def test_manual_and_agent_json_generate_one_or_three_isolated_letters_without_sources(self):
+        for mode in ("manual", "agent"):
+            for count in (1, 3):
+                with self.subTest(mode=mode, count=count):
+                    run = self.saved_run(mode, count)
+                    before = deepcopy(run)
+                    path = self.root / "runs" / (run["run_id"] + ".json")
+                    original = path.read_bytes()
+                    self.create.reset_mock(); self.reply(count)
+                    with patch("src.agent.analyzer.analyze_project") as analyze, patch(
+                        "src.adapters.planr.adapter.load_project_schedule") as load, patch(
+                        "src.workflows.schedule_actuality.check_schedule_actuality") as checks, patch(
+                        "src.rag.search.search") as search:
+                        result = self.invoke(run)
+                    for unused in (analyze, load, checks, search): unused.assert_not_called()
+                    self.create.assert_called_once()
+                    self.assertEqual(result["run_id"], run["run_id"])
+                    self.assertEqual(result["metrics"]["total_tokens"], 30)
+                    self.assertEqual([l["version_id"] for l in result["letters"]], [p["version_id"] for p in run["projects"]])
+                    for letter, project in zip(result["letters"], run["projects"]):
+                        self.assertEqual(letter["name"], project["name"])
+                    payload = json.loads(self.create.call_args.kwargs["input"])
+                    self.assertEqual(payload["as_of_date"], run["analysis_date"])
+                    for project in payload["projects"]:
+                        self.assertNotIn("referenced_items", project)
+                        self.assertNotIn("management_result", project)
+                        for other in run["projects"]:
+                            if other["version_id"] != project["version_id"]:
+                                self.assertNotIn(other["name"], json.dumps(project, ensure_ascii=False))
+                    self.assertFalse(self.create.call_args.kwargs["store"])
+                    self.assertEqual(path.read_bytes(), original)
+                    self.assertEqual(run, before)
+                    stored = json.loads((self.directory / (run["run_id"] + ".json")).read_text(encoding="utf-8"))
+                    self.assertEqual(stored, result)
+                    self.assertNotIn("management_result", stored)
+                    self.assertEqual(datetime.fromisoformat(stored["prepared_at"]).utcoffset().total_seconds(), 0)
+
+    def test_reopening_existing_drafts_never_uses_api_or_key(self):
+        run = self.saved_run(); self.reply()
+        first = self.invoke(run)
+        self.sdk.OpenAI.reset_mock()
+        with patch.dict(sys.modules, {"openai": self.sdk}), patch.dict(os.environ, {}, clear=True):
+            for _ in range(3):
+                self.assertEqual(generate_letters(run, directory=self.directory), first)
+                self.assertEqual(load_letters(run, directory=self.directory), first)
+        self.sdk.OpenAI.assert_not_called()
+        self.assertEqual(len(list(self.directory.glob("*.json"))), 1)
+
+    def test_invalid_incomplete_duplicate_unknown_letters_do_not_change_analysis(self):
+        run = self.saved_run()
+        original = deepcopy(run)
+        for letters in ([], [draft(self.schedules[0])] * 3,
+                        [dict(draft(s), version_id="unknown") for s in self.schedules],
+                        [dict(draft(s), subject="") for s in self.schedules],
+                        [dict(draft(s), body="Wrong greeting") for s in self.schedules]):
             with self.subTest(letters=letters):
-                self.create.return_value = SimpleNamespace(
-                    status="completed", output_text=json.dumps({"letters": letters})
-                )
-                with self.assertRaises(RuntimeError):
-                    self.invoke()
+                self.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps({"letters": letters}))
+                with self.assertRaises(RuntimeError): self.invoke(run)
+                self.assertEqual(run, original)
+                self.assertEqual(list(self.directory.iterdir()), [])
         self.create.return_value = SimpleNamespace(status="incomplete", output_text="")
-        with self.assertRaises(RuntimeError):
-            self.invoke()
+        with self.assertRaises(RuntimeError): self.invoke(run)
+        self.create.return_value = SimpleNamespace(status="completed", output_text="invalid JSON")
+        with self.assertRaises(RuntimeError): self.invoke(run)
 
-    def test_api_error_is_reported(self):
+    def test_saved_letters_validate_run_project_name_and_identity_without_overwrite(self):
+        run = self.saved_run(); self.reply(); valid = self.invoke(run)
+        path = self.directory / (run["run_id"] + ".json")
+        invalid = []
+        bad = deepcopy(valid); bad["run_id"] = "unknown"; invalid.append(bad)
+        bad = deepcopy(valid); bad["letters"][0]["version_id"] = "unknown"; invalid.append(bad)
+        bad = deepcopy(valid); bad["letters"][0]["name"] = "wrong"; invalid.append(bad)
+        bad = deepcopy(valid); bad["letters"][1] = deepcopy(bad["letters"][0]); invalid.append(bad)
+        self.sdk.OpenAI.reset_mock()
+        for value in invalid:
+            path.write_text(json.dumps(value), encoding="utf-8")
+            before = path.read_bytes()
+            with self.assertRaises(RuntimeError): self.invoke(run)
+            self.assertEqual(path.read_bytes(), before)
+        self.sdk.OpenAI.assert_not_called()
+
+    def test_unknown_usage_is_null_and_failed_api_or_write_preserve_original(self):
+        run = self.saved_run()
         self.create.side_effect = RuntimeError("offline")
-        with self.assertRaisesRegex(RuntimeError, "OpenAI"):
-            self.invoke()
+        with self.assertRaisesRegex(RuntimeError, "OpenAI"): self.invoke(run)
+        self.assertEqual(list(self.directory.iterdir()), [])
+        self.create.side_effect = None; self.reply(); self.create.return_value.usage = None
+        with patch.object(Path, "replace", side_effect=OSError("Cannot save")):
+            with self.assertRaises(OSError): self.invoke(run)
+        self.assertEqual(list(self.directory.iterdir()), [])
+        result = self.invoke(run)
+        self.assertEqual(result["metrics"], {"input_tokens": None, "output_tokens": None, "total_tokens": None})
+
+    def test_project_without_issues_uses_only_saved_evidence(self):
+        run = self.saved_run(count=1, with_issues=False)
+        run["control_findings"]["v1"] = []
+        self.reply(1); self.invoke(run)
+        payload = json.loads(self.create.call_args.kwargs["input"])
+        self.assertEqual(payload["projects"][0]["analysis"]["issues"], [])
+        self.assertEqual(payload["projects"][0]["findings"], [])
+
+    def test_existing_generation_lock_does_not_call_api(self):
+        run = self.saved_run(); self.directory.mkdir()
+        lock = self.directory / (run["run_id"] + ".lock"); lock.write_text("")
+        with self.assertRaisesRegex(RuntimeError, "уже готовятся"): self.invoke(run)
+        self.sdk.OpenAI.assert_not_called()
+        self.assertTrue(lock.exists())

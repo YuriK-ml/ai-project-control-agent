@@ -7,7 +7,7 @@ from dotenv import load_dotenv
 
 from src.adapters.planr.adapter import SCHEDULE_NAMES, load_project_schedule, load_schedule_names
 from src.agent.analyzer import analyze_project
-from src.agent.letters import generate_letters
+from src.agent.letters import generate_letters, load_letters
 from src.agent.runner import run_agent
 from src.agent.result import replace_version_ids
 from src.agent.trace import list_runs
@@ -134,11 +134,48 @@ def render_management_result(result: dict) -> None:
 
 
 def render_analysis_run(run: dict) -> None:
-    st.caption(f"Запуск: {run['run_id']} · {run['mode']} · Дата анализа: {run['analysis_date']}")
+    st.caption("Запуск: " + run["run_id"])
+    st.text("Дата анализа: " + run["analysis_date"])
+    st.text("Выполнение UTC: " + run["started_at"] + " — " + str(run["finished_at"]))
+    st.text("Режим: " + ("Ручной" if run["mode"] == "manual" else "Агентный"))
+    st.text("Графики: " + "; ".join(p["name"] for p in run["projects"]))
+    if "analysis_request" not in run:
+        st.text("Задача анализа не сохранена.")
+    elif run["analysis_request"].strip():
+        st.text("Задача анализа: " + run["analysis_request"])
+    else:
+        st.text("Стандартный анализ")
+    rag_modes = {"enabled": "Включён", "disabled": "Выключен", "auto": "Автоматический выбор агента"}
+    st.text("Режим RAG: " + rag_modes.get(run.get("rag_mode"), "Не сохранён"))
+    st.caption(f"Фактических обращений к RAG: {run['metrics']['rag_calls']}")
     if run["status"] != "completed":
         st.warning("Анализ не завершён успешно. Управленческий результат отсутствует.")
         return
     render_management_result(run["management_result"])
+    render_letters(run)
+
+
+def render_letters(run: dict) -> None:
+    st.header("Письма по проектам")
+    st.caption("Черновики для проверки, копирования и ручной отправки.")
+    try:
+        saved = load_letters(run)
+    except Exception:
+        st.error("Не удалось прочитать сохранённые письма. Файл писем и исходный анализ не изменены.")
+        return
+    if saved is None and st.button("Подготовить письма", key="letters_" + run["run_id"]):
+        try:
+            with st.spinner("Подготавливаются черновики писем..."):
+                saved = generate_letters(run)
+            st.rerun()
+        except Exception:
+            st.error("Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку.")
+            return
+    if saved is not None:
+        st.caption("Подготовлены UTC: " + saved["prepared_at"])
+        for letter in saved["letters"]:
+            st.subheader(letter["name"])
+            st.code(f"Тема: {letter['subject']}\n\n{letter['body']}", language=None, wrap_lines=True)
 
 
 def render_archive(directory: Path) -> None:
@@ -181,7 +218,7 @@ def main() -> None:
     names = st.session_state["schedule_names"]
     keys = st.multiselect("Графики", list(names), default=["schedule_01"], format_func=names.__getitem__)
     day = st.date_input("Дата анализа", value=date.today())
-    request = st.text_area("Задача для анализа (необязательно)", value="", max_chars=2000).strip()
+    request = st.text_area("Задача для анализа (необязательно)", value="", max_chars=2000)
     manual, agent = st.columns(2)
     with manual:
         st.subheader("Ручной анализ")
@@ -198,8 +235,6 @@ def main() -> None:
         saved = st.session_state.get(state)
         if saved is not None and saved["selection"] != current:
             st.session_state.pop(state, None)
-            if state == "project_analysis":
-                st.session_state.pop("project_letters", None)
     if not keys:
         return
     if start_manual or start_agent:
@@ -207,8 +242,6 @@ def main() -> None:
         st.session_state["active_mode"] = mode
         state = "project_analysis" if start_manual else "agent_run"
         st.session_state.pop(state, None)
-        if start_manual:
-            st.session_state.pop("project_letters", None)
         try:
             with st.spinner("Выполняется анализ..."):
                 schedules, findings = prepare_schedule_data(fixtures, keys, day)
@@ -217,7 +250,7 @@ def main() -> None:
                 else:
                     run = run_agent(schedules, findings, day, terminal_output=terminal, analysis_request=request)
             st.session_state[state] = {"selection": selection if start_manual else agent_selection,
-                                       "result": run, "schedules": schedules, "findings": findings}
+                                       "result": run}
         except Exception as error:
             st.error(str(error) if isinstance(error, (ValueError, RuntimeError)) else "Анализ или сохранение не выполнены.")
             return
@@ -226,22 +259,6 @@ def main() -> None:
     if saved is None:
         return
     render_analysis_run(saved["result"])
-    if mode != "manual" or saved["result"]["status"] != "completed":
-        return
-    st.header("Подготовленные письма")
-    if st.button("Подготовить письма"):
-        st.session_state.pop("project_letters", None)
-        try:
-            with st.spinner("Подготавливаются черновики писем..."):
-                st.session_state["project_letters"] = generate_letters(
-                    saved["schedules"], saved["findings"], saved["result"]["management_result"], day
-                )
-        except Exception:
-            st.error("Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку.")
-    names_by_version = {s.version_id: s.name for s in saved["schedules"]}
-    for letter in st.session_state.get("project_letters", []):
-        st.subheader(names_by_version[letter["version_id"]])
-        st.code(f"Тема: {letter['subject']}\n\n{letter['body']}", language=None, wrap_lines=True)
 
 
 if __name__ == "__main__":

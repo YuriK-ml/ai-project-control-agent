@@ -17,7 +17,7 @@
 | Manual AI analysis | A one-request analysis using the shared management result contract |
 | Manual RAG mode | User-controlled retrieval of three regulatory snippets, enabled by default |
 | Corporate knowledge base | Approved DOCX ingestion, persistent local ChromaDB, embeddings and test search |
-| Letters | User-triggered separate Russian drafts from the saved **manual** report, without delivery |
+| Letters | User-triggered Russian drafts from any saved manual/agent report; separate run-linked persistence, offline reopening, no delivery |
 | Interfaces | Streamlit supports both modes; existing CLI remains manual-only |
 | Archive | Saved reports open without source fixtures, API keys or new model/retrieval calls; invalid files are isolated |
 | Tests | Automated tests for adapters, schedules, RAG, agent logic, trace, references, letters and UI behavior |
@@ -50,7 +50,7 @@ It uses synthetic schedules, document fixtures, temporary indexes and API mocks;
 - RAG uses approved local corporate DOCX and ChromaDB. Retrieval is approximate and excerpts are not exhaustive.
 - Individual dependencies are interpreted **inside** a schedule. Cross-schedule dependencies and consolidated resources are not proven in the current experiments.
 - The Project Agent returns recommendations and evidence; it does **not** send letters, request participant responses, change schedules or perform other external actions.
-- The manual letter generator is a separate, user-initiated flow; it is not a tool available to the current Project Agent.
+- The report-based letter generator is a separate user-initiated flow for both modes and the archive; it is not an autonomous Project Agent tool.
 - Structured results and event traces are retained **per run in JSON**, not in PostgreSQL. There is not yet a stable project-status/issue-lifecycle database.
 - A readable `summary` and prioritized issues are available. A comprehensive structured project-health snapshot for multi-level analysis remains a planned enhancement.
 
