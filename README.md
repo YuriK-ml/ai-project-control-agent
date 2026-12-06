@@ -147,9 +147,9 @@ Use **«Просмотр»** to switch between **«Новый анализ»**, 
 
 **Agent settings — «Настройки агента»**
 
-1. Select one or more PLAN-R / Project Server schedules and choose a 12- or 24-hour interval.
-2. Click **«Сохранить настройки»** to persist preferences in the Git-ignored `data/agent_settings.json`. Reloading the application restores them. **No scheduler is connected: saving settings does not enable automatic control.**
-3. Click **«Запустить проверку сейчас»** for one explicit run using the current selection and today's local date. It reuses the CLI's schedule preparation and the existing Agent Loop; a short session-level guard suppresses accidental repeated clicks.
+1. Select one or more PLAN-R / Project Server schedules and choose a 12- or 24-hour interval. Optionally enter **«Задача для анализа (необязательно)»** (up to 2,000 characters); this agent task is independent of the manual-analysis task.
+2. Click **«Сохранить настройки»** to persist preferences, including the exact task text, in the Git-ignored `data/agent_settings.json`. Reloading the application restores them; older settings without a task default to empty text. **No scheduler is connected: saving settings does not enable automatic control.**
+3. Click **«Запустить проверку сейчас»** for one explicit run using the current selection, task text and today's local date. The exact task is passed as `analysis_request` and retained in the archived report. It reuses the CLI's schedule preparation and the existing Agent Loop; a short session-level guard suppresses accidental repeated clicks.
 4. The latest saved agent run is shown even after restarting the application. Click **«Открыть отчёт»** to view it; the same JSON is available in **«Архив анализов»**. Diagnostics remain in the saved JSON and are not displayed in this screen.
 5. The model decides if a focused regulatory search is warranted. No search is also a valid outcome. Letters require a separate explicit action after opening a report.
 
@@ -227,7 +227,12 @@ This MVP assumes trusted local use. A publicly accessible deployment must restri
 sending to an authenticated user; server mode, authentication and scheduling are not
 implemented here. Address books, actions and `.env` are Git-ignored.
 
-Report headers show the analysis date, execution timestamps in UTC, mode, project names,
+The interface formats execution, assessment, draft and mail-action timestamps in
+`Europe/Moscow`, for example `06.12.2026, 01:54 МСК`. Missing or invalid times have
+a safe placeholder. Stored UTC timestamps, logs, CLI behavior and the separate
+calendar analysis date are unchanged.
+
+Report headers show the analysis date, execution timestamps in Moscow time, mode, project names,
 user task and configured RAG mode. New runs preserve the exact `analysis_request` (empty
 string for the standard analysis) and `rag_mode`: `enabled`/`disabled` for manual runs,
 `auto` for agent runs. This setting is separate from the measured `metrics.rag_calls`.

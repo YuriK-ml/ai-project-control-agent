@@ -20,6 +20,7 @@ from src.agent.settings import load_settings, save_settings
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
+from src.presentation import format_moscow_time
 
 
 def render_knowledge_base(project_root: Path) -> None:
@@ -110,7 +111,7 @@ def render_management_result(result: dict) -> None:
     priorities = {"high": "Высокий", "medium": "Средний", "low": "Низкий"}
     for project in projects:
         st.subheader(project["name"])
-        st.caption(statuses[project["status"]] + " · Оценка UTC: " + project["assessed_at"])
+        st.caption(statuses[project["status"]] + " · Оценка: " + format_moscow_time(project.get("assessed_at")))
         st.markdown(replace_version_ids(project["assessment"], projects))
         for issue in sorted(project["issues"], key=lambda issue: list(priorities).index(issue["priority"])):
             st.subheader(issue["title"])
@@ -135,7 +136,7 @@ def render_management_result(result: dict) -> None:
 def render_analysis_run(run: dict) -> None:
     st.caption("Запуск: " + run["run_id"])
     st.text("Дата анализа: " + run["analysis_date"])
-    st.text("Выполнение UTC: " + run["started_at"] + " — " + str(run["finished_at"]))
+    st.text("Выполнение: " + format_moscow_time(run.get("started_at")) + " — " + format_moscow_time(run.get("finished_at")))
     st.text("Режим: " + ("Ручной" if run["mode"] == "manual" else "Агентный"))
     st.text("Графики: " + "; ".join(p["name"] for p in run["projects"]))
     if "analysis_request" not in run:
@@ -171,7 +172,7 @@ def render_letters(run: dict) -> None:
             st.error("Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку.")
             return
     if saved is not None:
-        st.caption("Подготовлены UTC: " + saved["prepared_at"])
+        st.caption("Подготовлены: " + format_moscow_time(saved.get("prepared_at")))
         render_letter_actions(run, saved)
 
 
@@ -232,12 +233,12 @@ def render_letter_actions(run, drafts):
             status = "Безопасность повторной отправки не подтверждена. Требуется ручная проверка; повтор заблокирован"
         st.text("Состояние: " + status)
         if letter["decided_at"]:
-            st.caption("Решение UTC: " + letter["decided_at"])
+            st.caption("Решение: " + format_moscow_time(letter["decided_at"]))
         attempts = letter.get("previous_attempts", []) + ([letter["send_attempt"]] if letter["send_attempt"] else [])
         for attempt in attempts:
-            st.caption("Попытка SMTP UTC: " + attempt["started_at"] + " · результат: " + attempt["result"])
+            st.caption("Попытка SMTP: " + format_moscow_time(attempt.get("started_at")) + " · результат: " + attempt["result"])
             if attempt["finished_at"]:
-                st.caption("Результат зафиксирован UTC: " + attempt["finished_at"])
+                st.caption("Результат зафиксирован: " + format_moscow_time(attempt["finished_at"]))
             if attempt["error_type"]:
                 st.caption("Тип ошибки: " + attempt["error_type"])
         if not editable:
@@ -285,7 +286,7 @@ def render_archive(directory: Path) -> None:
     def label(run_id):
         run = by_id[run_id]
         mode = "Ручной" if run["mode"] == "manual" else "Агентный"
-        return f"{run['started_at']} · {mode} · " + "; ".join(p["name"] for p in run["projects"])
+        return f"{format_moscow_time(run.get('started_at'))} · {mode} · " + "; ".join(p["name"] for p in run["projects"])
 
     selected = st.selectbox("Сохранённый анализ", list(by_id), format_func=label)
     render_analysis_run(by_id[selected])
@@ -306,9 +307,11 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
                           format_func=names.__getitem__, key="agent_settings_schedules")
     interval = st.selectbox("Периодичность контроля", (12, 24), index=(12, 24).index(saved["interval_hours"]),
                             format_func=lambda hours: f"Каждые {hours} часов", key="agent_settings_interval")
+    request = st.text_area("Задача для анализа (необязательно)", value=saved["analysis_request"],
+                           max_chars=2000, key="agent_settings_request")
     if st.button("Сохранить настройки", disabled=not keys):
         try:
-            save_settings(project_root / "data/agent_settings.json", keys, interval)
+            save_settings(project_root / "data/agent_settings.json", keys, interval, request)
             st.success("Настройки сохранены. Автоматический запуск по расписанию пока не настроен.")
         except (OSError, ValueError):
             st.error("Не удалось сохранить настройки агента.")
@@ -324,7 +327,7 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
                     day = date.today()
                     schedules, findings = prepare_schedule_data(project_root / "data/fixtures/planr", keys, day)
                     run_agent(schedules, findings, day, trace_directory=project_root / "data/analysis_runs",
-                              terminal_output=False)
+                              terminal_output=False, analysis_request=request)
             except Exception:
                 st.session_state["agent_settings_error"] = "Проверка или сохранение результата не выполнены. Проверьте настройки и доступность сервисов."
             finally:
@@ -341,7 +344,7 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
         st.info("Сохранённых запусков агента пока нет.")
         return
     st.subheader("Последний запуск агента")
-    st.text("Выполнение UTC: " + latest["started_at"])
+    st.text("Выполнение: " + format_moscow_time(latest.get("started_at")))
     st.text("Дата анализа: " + latest["analysis_date"])
     st.text("Графики: " + "; ".join(project["name"] for project in latest["projects"]))
     if latest["status"] == "completed":
@@ -385,7 +388,9 @@ def main() -> None:
         return
     keys = st.multiselect("Графики", list(names), default=["schedule_01"] if (fixtures / "schedule_01").is_dir() else [], format_func=names.__getitem__)
     day = st.date_input("Дата анализа", value=date.today())
-    request = st.text_area("Задача для анализа (необязательно)", value="", max_chars=2000)
+    request = st.text_area("Задача для анализа (необязательно)", value=st.session_state.get("manual_analysis_request", ""),
+                           max_chars=2000, key="manual_analysis_request_input")
+    st.session_state["manual_analysis_request"] = request
     st.subheader("Ручной анализ")
     use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=True)
     start_manual = st.button("Провести анализ", type="primary", disabled=not keys)

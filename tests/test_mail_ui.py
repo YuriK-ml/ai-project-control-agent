@@ -113,6 +113,35 @@ class MailInterfaceTest(unittest.TestCase):
         self.assertEqual(self.widget(app.text_input, "mail_subject_", "v3").value, "Сохранено без SMTP")
         self.smtp.assert_not_called()
 
+    def test_archive_and_letter_times_display_moscow_without_changing_json(self):
+        stamp = "2026-12-05T22:54:25.725898+00:00"
+        display = "06.12.2026, 01:54 МСК"
+        self.run.update(started_at=stamp, finished_at=stamp)
+        for project in self.run["management_result"]["projects"]:
+            project["assessed_at"] = stamp
+        run_path = self.root / "runs" / (self.run["run_id"] + ".json")
+        run_path.write_text(json.dumps(self.run), encoding="utf-8")
+        self.drafts["prepared_at"] = stamp
+        self.draft_path.write_text(json.dumps(self.drafts), encoding="utf-8")
+        recipient = save_recipient("Адресат", "recipient@example.test", path=self.book)
+        with patch("src.mail.actions._now", return_value=stamp):
+            approve_and_send(self.run, self.drafts, "v1", "Тема", "Текст", recipient["id"],
+                             directory=self.actions, recipients_path=self.book, env=self.config)
+        action_path = self.actions / (self.run["run_id"] + ".json")
+        before = {path: path.read_bytes() for path in (run_path, self.draft_path, action_path)}
+        app = self.app()
+        self.assertIn(display, app.selectbox[0].options[0])
+        self.assertTrue(any("Выполнение: " + display + " — " + display == text.value for text in app.text))
+        self.assertTrue(any(text.value == "Дата анализа: 2026-12-05" for text in app.text))
+        captions = [caption.value for caption in app.caption]
+        for prefix in ("Подготовлены: ", "Решение: ", "Попытка SMTP: ", "Результат зафиксирован: "):
+            self.assertTrue(any(prefix + display in value for value in captions), prefix)
+        self.assertTrue(any("Оценка: " + display in value for value in captions))
+        for path, contents in before.items():
+            self.assertEqual(path.read_bytes(), contents)
+            self.assertIn(stamp, path.read_text(encoding="utf-8"))
+        self.openai.assert_not_called()
+
     def test_smtp_failure_is_displayed_and_refresh_does_not_repeat_attempt(self):
         recipient = save_recipient("Синтетический адресат", "recipient@example.test", path=self.book)
         self.smtp.return_value.login.side_effect = smtplib.SMTPAuthenticationError(535, b"Synthetic denial")

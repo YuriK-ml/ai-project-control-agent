@@ -25,22 +25,26 @@ def _validate(settings):
             raise ValueError("Некорректный идентификатор Project Server.")
     if type(settings["interval_hours"]) is not int or settings["interval_hours"] not in (12, 24):
         raise ValueError("Допустимая периодичность: 12 или 24 часа.")
+    request = settings.get("analysis_request", "")
+    if not isinstance(request, str) or len(request) > 2000:
+        raise ValueError("Задача анализа должна содержать не более 2000 символов.")
 
 
 def load_settings(path: Path) -> dict:
     path = Path(path)
     if not path.exists():
-        return {"schedules": [], "interval_hours": 24}
+        return {"schedules": [], "interval_hours": 24, "analysis_request": ""}
     try:
         settings = json.loads(path.read_text(encoding="utf-8"))
         _validate(settings)
-        return {key: settings[key] for key in ("schedules", "interval_hours")}
+        return {"schedules": settings["schedules"], "interval_hours": settings["interval_hours"],
+                "analysis_request": settings.get("analysis_request", "")}
     except (ValueError, KeyError, TypeError, AttributeError):
         raise ValueError("Файл настроек агента повреждён или имеет неподдерживаемый формат.") from None
 
 
-def save_settings(path: Path, schedules: list[str], interval_hours: int) -> None:
-    settings = {"schedules": list(schedules), "interval_hours": interval_hours}
+def save_settings(path: Path, schedules: list[str], interval_hours: int, analysis_request: str = "") -> None:
+    settings = {"schedules": list(schedules), "interval_hours": interval_hours, "analysis_request": analysis_request}
     _validate(settings)
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
