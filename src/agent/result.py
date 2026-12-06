@@ -44,7 +44,24 @@ RESULT_SCHEMA = _object({
 })
 
 
-def _validate(value, schema):
+# Only these fixed codes may be copied to the manual technical protocol.
+DIAGNOSTIC_CODES = {
+    "invalid_field_type", "invalid_fields", "missing_evidence", "empty_field", "invalid_enum",
+    "duplicate_json_field", "invalid_json", "schedule_coverage", "reference_schedule_mismatch",
+    "schedule_reference_code", "unknown_work", "external_work", "reference_code_mismatch",
+    "normative_source_not_retrieved", "normative_clause_absent",
+    "model_response_incomplete", "model_response_empty",
+}
+
+
+def _fail(message, reason_code, stage, path=None):
+    # Keep the existing exception class and message; attach data-free diagnostics only.
+    error = ValueError(message)
+    error.reason_code, error.stage, error.path = reason_code, stage, path
+    raise error
+
+
+def _validate(value, schema, path=""):
     """Validate the small JSON Schema subset used above, without dependencies."""
     kind = schema["type"]
     if isinstance(kind, list):
@@ -53,21 +70,21 @@ def _validate(value, schema):
         kind = "string"
     expected = {"object": dict, "array": list, "string": str}[kind]
     if not isinstance(value, expected):
-        raise ValueError("Invalid management result field type")
+        _fail("Invalid management result field type", "invalid_field_type", "schema_validation", path)
     if kind == "object":
         if set(value) != set(schema["required"]):
-            raise ValueError("Invalid management result fields")
+            _fail("Invalid management result fields", "invalid_fields", "schema_validation", path)
         for key, child in schema["properties"].items():
-            _validate(value[key], child)
+            _validate(value[key], child, f"{path}.{key}" if path else key)
     elif kind == "array":
         if len(value) < schema.get("minItems", 0):
-            raise ValueError("Missing management evidence")
-        for child in value:
-            _validate(child, schema["items"])
+            _fail("Missing management evidence", "missing_evidence", "schema_validation", path)
+        for index, child in enumerate(value):
+            _validate(child, schema["items"], f"{path}[{index}]")
     elif len(value.strip()) < schema.get("minLength", 0):
-        raise ValueError("Empty management result field")
+        _fail("Empty management result field", "empty_field", "schema_validation", path)
     if "enum" in schema and value not in schema["enum"]:
-        raise ValueError("Invalid management priority")
+        _fail("Invalid management priority", "invalid_enum", "schema_validation", path)
 
 
 def parse_result(text: str) -> dict:
@@ -75,10 +92,14 @@ def parse_result(text: str) -> dict:
         result = {}
         for key, value in pairs:
             if key in result:
-                raise ValueError("Duplicate JSON field")
+                _fail("Duplicate JSON field", "duplicate_json_field", "json_parse")
             result[key] = value
         return result
-    result = json.loads(text, object_pairs_hook=unique_object)
+    try:
+        result = json.loads(text, object_pairs_hook=unique_object)
+    except json.JSONDecodeError as error:
+        error.reason_code, error.stage = "invalid_json", "json_parse"
+        raise
     _validate(result, RESULT_SCHEMA)
     return result
 
@@ -88,35 +109,41 @@ def validate_result(text: str, schedules: Sequence[ProjectSchedule], fragments: 
     schedules_by_id = {s.version_id: s for s in schedules}
     versions = [p["version_id"] for p in result["projects"]]
     if len(versions) != len(schedules) or set(versions) != set(schedules_by_id):
-        raise ValueError("Result must cover every selected schedule exactly once")
+        _fail("Result must cover every selected schedule exactly once", "schedule_coverage", "result_validation", "projects")
     timestamp = datetime.now(timezone.utc).isoformat()
+    positions = {p["version_id"]: index for index, p in enumerate(result["projects"])}
     by_version = {p["version_id"]: p for p in result["projects"]}
     result["projects"] = [by_version[s.version_id] for s in schedules]
     for project in result["projects"]:
         schedule = schedules_by_id[project["version_id"]]
         items = {item.id: item.code for item in schedule.own_items}
         project.update(name=schedule.name, assessed_at=timestamp)
-        for issue in project["issues"]:
-            for reference in issue["references"]:
+        for issue_index, issue in enumerate(project["issues"]):
+            issue_path = f"projects[{positions[project['version_id']]}].issues[{issue_index}]"
+            for ref_index, reference in enumerate(issue["references"]):
+                path = f"{issue_path}.references[{ref_index}]"
                 version, item, code = (reference[k] for k in ("version_id", "item_id", "code"))
                 if version != project["version_id"]:
-                    raise ValueError("Issue must belong to its own schedule")
+                    _fail("Issue must belong to its own schedule", "reference_schedule_mismatch", "result_validation", path)
                 if item is None:
                     if code is not None:
-                        raise ValueError("Schedule reference must have null code")
+                        _fail("Schedule reference must have null code", "schedule_reference_code", "result_validation", path)
                 elif item not in items or items[item] != code:
-                    raise ValueError("Unknown work or mismatched code")
-            for source in issue["normative_sources"]:
+                    reason = ("external_work" if any(i.id == item and i.is_external for i in schedule.items)
+                              else "unknown_work") if item not in items else "reference_code_mismatch"
+                    _fail("Unknown work or mismatched code", reason, "result_validation", path)
+            for source_index, source in enumerate(issue["normative_sources"]):
+                path = f"{issue_path}.normative_sources[{source_index}]"
                 excerpts = [f["text"] for f in fragments if f["source"] == source["source"]]
                 if not excerpts:
-                    raise ValueError("Normative source was not retrieved")
+                    _fail("Normative source was not retrieved", "normative_source_not_retrieved", "result_validation", path)
                 clause = source["clause"]
                 # Textual presence only, not proof of semantic applicability.
                 if clause is not None and (not clause.strip() or not any(
                     re.search(r"(?<![\w.])" + re.escape(clause) + r"(?!\w|\.\d)", text)
                     for text in excerpts
                 )):
-                    raise ValueError("Normative clause absent from retrieved excerpts")
+                    _fail("Normative clause absent from retrieved excerpts", "normative_clause_absent", "result_validation", path)
             issue["observed_at"] = timestamp
     return result
 

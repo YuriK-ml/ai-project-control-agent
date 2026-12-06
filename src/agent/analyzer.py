@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Optional, Sequence
 
 from src.agent.context import build_context
-from src.agent.result import RESULT_SCHEMA, validate_result
+from src.agent.result import RESULT_SCHEMA, validate_result, DIAGNOSTIC_CODES, _fail
 from src.agent.trace import new_run, record_usage, save_run
 from src.canonical.model import ProjectSchedule
 from src.workflows.model import ControlFinding
@@ -62,8 +62,11 @@ def analyze_project(
                   analysis_request=analysis_request, rag_mode="enabled" if use_rag else "disabled")
     directory = trace_directory or Path(__file__).resolve().parents[2] / "data/analysis_runs"
     fragments = []
+    stage = "context_preparation"
+    response_status = None
     try:
         if use_rag:
+            stage = "rag_search"
             from src.rag.index import VectorIndex
             from src.rag.search import search
             run["metrics"]["rag_calls"] = 1
@@ -80,9 +83,11 @@ def analyze_project(
                 r"Источник: ([^\n]+)\n(.*?)(?=\n\nИсточник: |\Z)", normative_context, re.S
             )]
         if normative_context is not None:
+            stage = "context_preparation"
             payload = json.loads(context)
             payload["normative_context"] = normative_context
             context = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+        stage = "configuration"
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
             raise RuntimeError("Укажите OPENAI_API_KEY в файле .env в корне проекта.")
@@ -90,6 +95,7 @@ def analyze_project(
         prompt = (Path(__file__).parent / "prompts/project_analysis.txt").read_text(encoding="utf-8")
         if normative_context is not None:
             prompt += "\n\n" + RAG_INSTRUCTIONS
+        stage = "model_request"
         with OpenAI(api_key=api_key, max_retries=0) as client:
             run["metrics"]["llm_calls"] = 1
             response = client.responses.create(
@@ -97,14 +103,37 @@ def analyze_project(
                 text={"format": {"type": "json_schema", "name": "management_result",
                                  "strict": True, "schema": RESULT_SCHEMA}},
             )
+        stage = "model_response"
+        if response.status in ("completed", "incomplete", "failed", "in_progress", "queued", "cancelled"):
+            response_status = response.status
         record_usage(run["metrics"], response)
         if response.status != "completed" or not response.output_text:
-            raise ValueError("Incomplete analysis")
+            reason = "model_response_incomplete" if response.status != "completed" else "model_response_empty"
+            _fail("Incomplete analysis", reason, stage)
+        stage = "result_validation"
         run["management_result"] = validate_result(response.output_text, schedules, fragments)
         run["status"] = "completed"
     except Exception as error:
         run["status"] = "failed"
-        run["technical_events"].append({"event": "analysis_failed", "error_type": type(error).__name__})
+        reason = getattr(error, "reason_code", None)
+        event = {"event": "analysis_failed", "error_type": type(error).__name__, "stage": stage,
+                 "reason_code": {"rag_search": "rag_unavailable", "configuration": "configuration_error",
+                                 "model_request": "model_request_error"}.get(stage, "analysis_error")}
+        if isinstance(reason, str) and reason in DIAGNOSTIC_CODES:
+            event["reason_code"] = reason
+            if getattr(error, "stage", None) in ("json_parse", "schema_validation", "result_validation", "model_response"):
+                event["stage"] = error.stage
+            path = getattr(error, "path", None)
+            # Only schema field names and numerical indexes; never data keys or identifiers.
+            if isinstance(path, str) and re.fullmatch(
+                r"(?:projects|summary|overall_actions)(?:\[\d+\]|\.(?:issues|references|normative_sources|version_id|"
+                r"item_id|code|source|clause|status|assessment|title|facts|management_assessment|priority|"
+                r"priority_reason|uncertainty|recommended_action))*", path
+            ):
+                event["path"] = path
+        if response_status is not None:
+            event["response_status"] = response_status
+        run["technical_events"].append(event)
         save_run(run, directory)
         if isinstance(error, RuntimeError):
             raise
