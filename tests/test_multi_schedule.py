@@ -120,7 +120,7 @@ class MultiScheduleTest(unittest.TestCase):
                     with self.assertRaises(RuntimeError):
                         self.invoke(payload,normative_context="Источник: Synthetic.docx\nПункт 7. Проверка 2026 года.")
 
-    def test_rag_off_does_not_search_and_optional_context_does_not_change_schema(self):
+    def test_rag_off_does_not_search_and_optional_context_restricts_only_sources(self):
         payload=report(["v1","v2"])
         with patch("src.rag.search.search") as search:
             self.invoke(payload)
@@ -128,7 +128,10 @@ class MultiScheduleTest(unittest.TestCase):
             search.assert_not_called()
             self.invoke(payload,normative_context="Источник: Synthetic.docx\nТребование.")
             options=self.create.call_args.kwargs
-            self.assertEqual(options["text"],baseline["text"])
+            schema=deepcopy(options["text"]["format"]["schema"])
+            source=schema["properties"]["projects"]["items"]["properties"]["issues"]["items"]["properties"]["normative_sources"]["items"]["properties"]["source"]
+            self.assertEqual(source.pop("enum"),["Synthetic.docx"])
+            self.assertEqual(schema,baseline["text"]["format"]["schema"])
             self.assertTrue(options["instructions"].startswith(baseline["instructions"]))
             self.assertEqual(json.loads(baseline["input"]),json.loads(build_context(self.schedules,self.findings,self.date)))
             self.assertIn("normative_context",json.loads(options["input"]))
