@@ -34,7 +34,7 @@ class AnalysisRequestInterfaceTest(unittest.TestCase):
         self.check=self.stack.enter_context(patch("src.agent.preparation.check_schedule_actuality",wraps=check_schedule_actuality))
         self.manual_run=self.make_run("manual");self.agent_run=self.make_run("agent")
         self.analyze=self.stack.enter_context(patch.object(self.ui,"analyze_project",return_value=self.manual_run))
-        self.agent=self.stack.enter_context(patch.object(self.ui,"run_agent",return_value=self.agent_run))
+        self.agent=self.stack.enter_context(patch("src.agent.scheduler.run_agent",return_value=self.agent_run))
         self.letter_sets={}
         self.saved_letters=self.stack.enter_context(patch.object(self.ui,"load_letters",side_effect=lambda r:self.letter_sets.get(r["run_id"])))
         def generate(run):

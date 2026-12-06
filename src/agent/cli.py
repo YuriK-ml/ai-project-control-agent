@@ -10,6 +10,7 @@ from dotenv import load_dotenv
 
 from src.agent.preparation import prepare_schedule_data
 from src.agent.runner import run_agent
+from src.agent.scheduler import run_due
 
 
 def _analysis_date(value):
@@ -23,14 +24,33 @@ def _analysis_date(value):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description="AI Project Control Agent: один запуск без Streamlit.")
-    parser.add_argument("--schedule", nargs="+", required=True, help="schedule_01/02/03 или project_server:<GUID>")
-    parser.add_argument("--date", type=_analysis_date, default=date.today(), help="Дата YYYY-MM-DD; по умолчанию локальная текущая дата")
+    selection = parser.add_mutually_exclusive_group(required=True)
+    selection.add_argument("--schedule", nargs="+", help="schedule_01/02/03 или project_server:<GUID>")
+    selection.add_argument("--run-due", action="store_true", help="Выполнить наступившие задания из локальных настроек")
+    parser.add_argument("--date", type=_analysis_date, default=None, help="Дата YYYY-MM-DD; по умолчанию локальная текущая дата")
     parser.add_argument("--request", default=None, help="Необязательная задача анализа")
     parser.add_argument("--check", action="store_true", help="Проверить графики без LLM и без сохранения запуска")
     args = parser.parse_args(argv)
+    if args.run_due and (args.date is not None or args.request is not None or args.check):
+        parser.error("--run-due использует только сохранённые параметры заданий.")
     if args.request is not None and len(args.request) > 2000:
         parser.error("Задача анализа должна содержать не более 2000 символов.")
     project_root = Path(__file__).resolve().parents[2]
+    if args.run_due:
+        try:
+            load_dotenv(project_root / ".env")
+            results = run_due(project_root)
+            print(f"Выполнено заданий: {len(results)}")
+            for result in results:
+                print(f"{result['name']}: {result['status']}; запуск: {result['run_id'] or 'не создан'}")
+            return 1 if any(result["status"] != "completed" for result in results) else 0
+        except RuntimeError:
+            print("Другой процесс уже обрабатывает задания. Повторный запуск пропущен.", file=sys.stderr)
+            return 0
+        except Exception as error:
+            print(f"Не удалось проверить расписание ({type(error).__name__}).", file=sys.stderr)
+            return 2
+    args.date = args.date or date.today()
     try:
         load_dotenv(project_root / ".env")
         schedules, findings = prepare_schedule_data(project_root / "data/fixtures/planr", args.schedule, args.date)

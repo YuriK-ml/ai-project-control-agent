@@ -14,3 +14,7 @@ __pycache__/
 /data/mail_recipients.lock
 /data/letter_actions/
 /data/agent_settings.json
+/data/agent_settings.lock
+/data/agent_schedule_state.json
+/data/agent_settings.*.tmp
+/data/agent_schedule_state.*.tmp

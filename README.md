@@ -147,11 +147,38 @@ Use **«Просмотр»** to switch between **«Новый анализ»**, 
 
 **Agent settings — «Настройки агента»**
 
-1. Select one or more PLAN-R / Project Server schedules and choose a 12- or 24-hour interval. Optionally enter **«Задача для анализа (необязательно)»** (up to 2,000 characters); this agent task is independent of the manual-analysis task.
-2. Click **«Сохранить настройки»** to persist preferences, including the exact task text, in the Git-ignored `data/agent_settings.json`. Reloading the application restores them; older settings without a task default to empty text. **No scheduler is connected: saving settings does not enable automatic control.**
-3. Click **«Запустить проверку сейчас»** for one explicit run using the current selection, task text and today's local date. The exact task is passed as `analysis_request` and retained in the archived report. It reuses the CLI's schedule preparation and the existing Agent Loop; a short session-level guard suppresses accidental repeated clicks.
-4. The latest saved agent run is shown even after restarting the application. Click **«Открыть отчёт»** to view it; the same JSON is available in **«Архив анализов»**. Diagnostics remain in the saved JSON and are not displayed in this screen.
-5. The model decides if a focused regulatory search is warranted. No search is also a valid outcome. Letters require a separate explicit action after opening a report.
+1. Choose **«Новое задание»**, enter a name, select PLAN-R / Project Server schedules and choose an interval of 1, 3, 12 or 24 hours. An optional exact analysis task is limited to 2,000 characters and is independent of the manual-analysis task.
+2. Click **«Создать задание»**. New jobs default to paused; check **«Включено»** explicitly to enable one. Choose a saved job to edit, pause/resume or delete it. Saving and opening settings never call OpenAI. Unavailable saved schedules are flagged.
+3. **«Запустить сейчас»** uses the saved job parameters and today's local analysis date, including for a paused job. Save edits first. The same scheduler mechanism and unchanged Agent Loop are used by Streamlit and the scheduled CLI. A short session guard suppresses accidental repeated button clicks.
+4. Each selected job shows its last start, next due time and result. **«Открыть отчёт задания»** opens its saved report; reports also remain in **«Архив анализов»**. Deleting a job does not delete reports or letters. The latest agent report is also shown independently of the selection. Technical traces remain in JSON.
+5. The model still decides whether regulatory search is warranted. No agent RAG toggle or automatic mail generation/submission is added.
+
+Configuration is stored in the Git-ignored `data/agent_settings.json` as `jobs[]`
+(`id`, `name`, `schedules`, `interval_hours`, `analysis_request`, `enabled`). Execution
+state is separate, in `data/agent_schedule_state.json`, keyed by job ID. It contains
+last start/finish, next due time, status and archive run ID; timestamps remain UTC
+and display in Moscow time. The shared `data/agent_settings.lock` is an OS process
+lock, released on exit. All three local files are excluded from Git.
+
+Legacy single-job settings are read without rewriting or automatic execution.
+Their fields prefill a new, paused job editor. Explicit creation is required.
+Missing configuration means no jobs and no automatic analysis. Invalid configuration
+or state stops checking rather than guessing values.
+
+The first due time is one interval after enabling a job. Changing its interval or
+resuming it resets the due time from the save time. After any completed attempt
+(including failure), the next time is one interval after finishing. A delayed poll
+performs one run, not a backlog of missed intervals. Renaming or changing task text
+keeps the existing due time. Run errors are recorded and other due jobs continue.
+A durable `running` reservation precedes API calls; after a crash it becomes
+`interrupted` on the next check and is deferred by one interval, avoiding immediate
+replay with an unknown result. There is no exactly-once guarantee across a process
+crash, nor a new retry queue.
+
+Streamlit itself does not schedule background work. An external caller must invoke
+`--run-due`. The process lock covers the full pass, so CLI passes, one-off job runs
+and configuration edits cannot race; a competing CLI pass exits without new calls,
+and the UI asks the user to retry later. Jobs run sequentially.
 
 The implementation caps runs at **8 LLM requests** and **3 regulatory searches**; these are safety/expense limits, not target counts. Regulatory search failures can be reported and the agent can continue with available evidence. The current agent produces recommendations; it does not execute them.
 
@@ -277,6 +304,53 @@ and print a short summary with names, date, issue/call counts and the saved path
 Errors and `failed`/`incomplete` agent results return a nonzero exit code. Neither
 mode generates or sends letters, retries automatically, or starts a scheduler.
 
+### Scheduled CLI and Ubuntu 24.04 systemd
+
+Windows PowerShell, from the repository root:
+
+```powershell
+.\.venv\Scripts\python.exe -m src.agent.cli --run-due
+.\.venv\Scripts\python.exe -m src.agent.cli --schedule schedule_02 --date 2026-12-05 --check
+.\.venv\Scripts\python.exe -m streamlit run streamlit_app.py
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+`--run-due` reads all parameters from saved jobs; it cannot be combined with
+`--schedule`, `--date`, `--request` or `--check`. With no due enabled jobs it makes
+no OpenAI calls. It returns 1 for failed/incomplete jobs, 2 for configuration/storage
+errors, and 0 for successful or empty checks (including a concurrent pass skipped
+because the process lock is held). Existing single-run CLI commands are unchanged.
+Running due jobs can incur normal OpenAI costs; no mail is sent automatically.
+
+Two example units live in `deploy/systemd/`. They assume the repository and its
+Linux virtual environment are already prepared at `/opt/ai-project-control-agent`,
+with a dedicated existing `ai-agent` user. Adjust `User`, `WorkingDirectory` and
+`ExecStart` if needed. That user needs read access to code, `.env`, fixtures and
+knowledge data, plus write access to `data/` (including the existing RAG index).
+Do not copy a Windows `.venv` to Linux; install `requirements.txt` into a Linux venv.
+The Python CLI loads the root `.env`; credentials are not embedded in unit files.
+
+After preparing those paths and permissions, installation is explicit:
+
+```bash
+cd /opt/ai-project-control-agent
+sudo install -m 644 deploy/systemd/ai-project-control-agent.service /etc/systemd/system/
+sudo install -m 644 deploy/systemd/ai-project-control-agent.timer /etc/systemd/system/
+sudo systemd-analyze verify /etc/systemd/system/ai-project-control-agent.service /etc/systemd/system/ai-project-control-agent.timer
+sudo systemctl daemon-reload
+sudo systemctl enable --now ai-project-control-agent.timer
+systemctl list-timers ai-project-control-agent.timer
+sudo journalctl -u ai-project-control-agent.service -n 50 --no-pager
+# To stop automatic polling:
+sudo systemctl disable --now ai-project-control-agent.timer
+```
+
+The timer requests a check each minute; Python decides which jobs are due. An
+already active oneshot service is not started in parallel. `Persistent=true`
+requests a check after missed timer activations, not a separate analysis for each
+missed minute; see the [systemd timer documentation](https://www.freedesktop.org/software/systemd/man/latest/systemd.timer.html).
+No service installation or live Linux validation is performed by Windows tests.
+
 The existing CLI uses the shared result contract and retains its fixed analysis date (`2026-11-14`); it is **not** a CLI entry point for `run_agent()`.
 
 ```powershell
@@ -290,7 +364,7 @@ Automated tests rely on synthetic schedules, temporary documents/indexes and moc
 
 ## Limitations, data protection and next steps
 
-- Analysis is manually triggered and **read-only with respect to PMIS**. Reviewed letters can be explicitly submitted through SMTP. Timed/event-driven monitoring, autonomous participant requests, PMIS mutation and follow-up verification are not implemented.
+- Analysis is triggered explicitly or by enabled interval jobs polled through `--run-due`, and is **read-only with respect to PMIS**. Reviewed letters can be explicitly submitted through SMTP. Event-driven monitoring, autonomous participant requests, PMIS mutation and follow-up verification are not implemented.
 - Only within-schedule dependency interpretation has been exercised. The agent does not establish critical paths or cross-project impacts without supporting evidence.
 - The current shared `management_result.summary` is an analytical overview, not yet a comprehensive structured project-health record for higher organizational levels.
 - Strict schemas and identifier checks do not guarantee that every free-text management conclusion is factually correct. Human review remains necessary.

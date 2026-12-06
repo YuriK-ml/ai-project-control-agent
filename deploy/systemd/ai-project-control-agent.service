@@ -1,0 +1,12 @@
+[Unit]
+Description=Check due AI Project Control Agent jobs
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=ai-agent
+WorkingDirectory=/opt/ai-project-control-agent
+ExecStart=/opt/ai-project-control-agent/.venv/bin/python -m src.agent.cli --run-due
+Environment=PYTHONUNBUFFERED=1
+TimeoutStartSec=infinity

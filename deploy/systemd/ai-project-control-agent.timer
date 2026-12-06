@@ -1,0 +1,11 @@
+[Unit]
+Description=Check AI Project Control Agent schedule every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+Persistent=true
+AccuracySec=1s
+Unit=ai-project-control-agent.service
+
+[Install]
+WantedBy=timers.target

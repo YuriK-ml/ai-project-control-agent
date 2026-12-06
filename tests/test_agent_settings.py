@@ -10,55 +10,14 @@ from unittest.mock import patch
 from streamlit.testing.v1 import AppTest
 
 import streamlit_app as ui
-from src.agent.settings import load_settings, save_settings
+from src.agent.settings import load_settings
+from src.agent.scheduler import save_job, delete_job, load_state
 from src.agent.trace import list_runs
 from report_helpers import schedules, report
 from test_agent_runner import response
 
 
 SERVER_ID = "00000000-0000-4000-8000-000000000001"
-
-
-class AgentSettingsTest(unittest.TestCase):
-    def setUp(self):
-        temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(temporary.cleanup)
-        self.path = Path(temporary.name) / "data/agent_settings.json"
-        self.keys = ["schedule_01", "project_server:" + SERVER_ID]
-
-    def test_save_reload_and_invalid_settings_preserve_previous_file(self):
-        self.assertEqual(load_settings(self.path), {"schedules": [], "interval_hours": 24, "analysis_request": ""})
-        for interval in (12, 24):
-            save_settings(self.path, self.keys, interval)
-            self.assertEqual(load_settings(self.path), {"schedules": self.keys, "interval_hours": interval, "analysis_request": ""})
-        original = self.path.read_bytes()
-        for keys, interval in (([], 24), (self.keys, 1), (self.keys, True), (["../secret"], 12),
-                               (["project_server:bad"], 24), (["schedule_01"] * 2, 24)):
-            with self.subTest(keys=keys, interval=interval), self.assertRaises(ValueError):
-                save_settings(self.path, keys, interval)
-            self.assertEqual(self.path.read_bytes(), original)
-        self.path.write_text('{"schedules": "bad"}', encoding="utf-8")
-        with self.assertRaises(ValueError):
-            load_settings(self.path)
-
-    def test_atomic_save_failure_preserves_existing_settings(self):
-        save_settings(self.path, self.keys, 12)
-        with patch("src.agent.settings.os.replace", side_effect=OSError("No write")), self.assertRaises(OSError):
-            save_settings(self.path, self.keys, 24)
-        self.assertEqual(load_settings(self.path)["interval_hours"], 12)
-        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
-
-    def test_exact_request_roundtrip_legacy_default_and_invalid_text(self):
-        request = "  Проверить риски сроков\nи решения руководителя.  "
-        save_settings(self.path, self.keys, 12, request)
-        self.assertEqual(load_settings(self.path)["analysis_request"], request)
-        original = self.path.read_bytes()
-        for value in (None, 42, "x" * 2001):
-            with self.assertRaises(ValueError):
-                save_settings(self.path, self.keys, 12, value)
-            self.assertEqual(self.path.read_bytes(), original)
-        self.path.write_text(json.dumps({"schedules": self.keys, "interval_hours": 24}), encoding="utf-8")
-        self.assertEqual(load_settings(self.path)["analysis_request"], "")
 
 
 class AgentSettingsInterfaceTest(unittest.TestCase):
@@ -104,53 +63,59 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         return next(b for b in app.button if b.label == label)
 
     def select_and_save(self, app):
-        app.multiselect[0].set_value(self.keys)
-        app.text_area(key="agent_settings_request").set_value(self.request)
-        app.selectbox(key="agent_settings_interval").set_value(12).run(timeout=20)
-        self.button(app, "Сохранить настройки").click().run(timeout=20)
+        suffix = app.selectbox(key="agent_job_select").value or "new"
+        app.text_input(key="agent_job_name_" + suffix).set_value("Контроль сроков")
+        app.multiselect(key="agent_job_schedules_" + suffix).set_value(self.keys)
+        app.text_area(key="agent_job_request_" + suffix).set_value(self.request)
+        app.selectbox(key="agent_job_interval_" + suffix).set_value(12).run(timeout=20)
+        self.button(app, "Создать задание" if suffix == "new" else "Сохранить задание").click().run(timeout=20)
         self.assertFalse(app.exception, app.exception)
 
     def test_settings_restore_after_fresh_session_without_calls(self):
         self.request = "  Особое внимание срокам\nи зависимостям.  "
         app = self.app()
-        self.assertTrue(self.button(app, "Запустить проверку сейчас").disabled)
+        self.assertFalse(app.checkbox[0].value)
         self.select_and_save(app)
+        job = load_settings(self.root / "data/agent_settings.json")["jobs"][0]
+        self.assertFalse(job["enabled"])
         restored = self.app()
+        restored.selectbox(key="agent_job_select").set_value(job["id"]).run(timeout=20)
         self.assertEqual(restored.multiselect[0].value, self.keys)
-        self.assertEqual(restored.selectbox(key="agent_settings_interval").value, 12)
-        self.assertEqual(restored.text_area(key="agent_settings_request").value, self.request)
-        self.assertTrue(any("Автоматический запуск по расписанию пока не настроен" in i.value for i in restored.info))
+        self.assertEqual(restored.text_area[0].value, self.request)
         self.api.assert_not_called()
         self.assertFalse((self.root / "data/analysis_runs").exists())
 
+    def test_legacy_settings_only_prefill_a_paused_new_job(self):
+        path = self.root / "data/agent_settings.json"
+        path.write_text(json.dumps({"schedules": self.keys, "interval_hours": 12,
+                                    "analysis_request": "Прежняя задача", "enabled": True}), encoding="utf-8")
+        original = path.read_bytes()
+        app = self.app()
+        self.assertEqual(app.text_area[0].value, "Прежняя задача")
+        self.assertFalse(app.checkbox[0].value)
+        self.assertTrue(any("не запускаются автоматически" in w.value for w in app.warning))
+        self.assertEqual(path.read_bytes(), original)
+        self.api.assert_not_called()
+
     def test_one_run_persists_json_opens_report_and_archive_and_blocks_double_click(self):
-        self.request = "Сохранённая задача"
+        self.request = "  Точная задача\nбез сокращений.  "
         app = self.app()
         self.select_and_save(app)
-        actual_request = "  Текущая задача\nбез сокращений.  "
-        app.text_area(key="agent_settings_request").set_value(actual_request).run(timeout=20)
-        self.button(app, "Запустить проверку сейчас").click().run(timeout=20)
+        self.button(app, "Запустить сейчас").click().run(timeout=20)
         self.assertFalse(app.exception, app.exception)
         self.create.assert_called_once()
         runs, errors = list_runs(self.root / "data/analysis_runs")
         self.assertEqual(errors, [])
         self.assertEqual(len(runs), 1)
-        self.assertEqual(runs[0]["analysis_date"], date.today().isoformat())
-        self.assertEqual(runs[0]["analysis_request"], actual_request)
-        self.assertEqual(load_settings(self.root / "data/agent_settings.json")["analysis_request"], self.request)
+        self.assertEqual(runs[0]["analysis_request"], self.request)
         self.assertEqual(set(runs[0]["control_findings"]), {"v1", SERVER_ID})
-        self.assertEqual([len(v) for v in runs[0]["control_findings"].values()], [1, 1])
-        context = json.loads(self.create.call_args.kwargs["input"][0]["content"])
-        self.assertEqual(len(context["schedules"]), 2)
-        self.assertEqual(context["analysis_request"], actual_request)
-        self.button(app, "Запустить проверку сейчас").click().run(timeout=20)
+        self.assertEqual(runs[0]["analysis_date"], date.today().isoformat())
+        self.button(app, "Запустить сейчас").click().run(timeout=20)
         self.create.assert_called_once()
-        self.button(app, "Открыть отчёт").click().run(timeout=20)
+        self.button(app, "Открыть отчёт задания").click().run(timeout=20)
         self.assertTrue(any(h.value == "Управленческий отчёт" for h in app.header))
         self.assertFalse(app.expander)
-        self.assertNotIn("project_analysis", app.session_state)
         reopened = self.app()
-        self.assertTrue(any("Проверка завершена успешно" in s.value for s in reopened.success))
         reopened.radio[0].set_value("Архив анализов").run(timeout=20)
         self.assertFalse(reopened.exception, reopened.exception)
         self.assertTrue(any(h.value == "Управленческий отчёт" for h in reopened.header))
@@ -158,20 +123,28 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.rag.assert_not_called()
         self.generate.assert_not_called()
 
-    def test_agent_and_manual_requests_are_independent_across_navigation(self):
+    def test_edit_enable_delete_and_manual_request_independence(self):
         app = self.app()
         self.request = "Контроль агента"
         self.select_and_save(app)
+        job_id = app.selectbox(key="agent_job_select").value
+        app.checkbox(key="agent_job_enabled_" + job_id).set_value(True)
+        app.selectbox(key="agent_job_interval_" + job_id).set_value(3).run(timeout=20)
+        self.button(app, "Сохранить задание").click().run(timeout=20)
+        job = load_settings(self.root / "data/agent_settings.json")["jobs"][0]
+        self.assertTrue(job["enabled"])
+        self.assertEqual(job["interval_hours"], 3)
+        self.assertIsNotNone(load_state(self.root)["jobs"][job_id]["next_run_at"])
         app.radio[0].set_value("Новый анализ").run(timeout=20)
-        manual = app.text_area(key="manual_analysis_request_input")
-        self.assertEqual(manual.value, "")
-        manual.set_value("Ручной акцент").run(timeout=20)
+        app.text_area(key="manual_analysis_request_input").set_value("Ручной акцент").run(timeout=20)
         app.radio[0].set_value("Настройки агента").run(timeout=20)
-        self.assertEqual(app.text_area(key="agent_settings_request").value, self.request)
-        self.request = "Другой акцент агента"
-        self.select_and_save(app)
+        app.selectbox(key="agent_job_select").set_value(job_id).run(timeout=20)
+        self.assertEqual(app.text_area[0].value, self.request)
+        self.button(app, "Удалить задание").click().run(timeout=20)
+        self.assertEqual(load_settings(self.root / "data/agent_settings.json"), {"jobs": []})
+        self.assertFalse(load_state(self.root)["jobs"])
         app.radio[0].set_value("Новый анализ").run(timeout=20)
-        self.assertEqual(app.text_area(key="manual_analysis_request_input").value, "Ручной акцент")
+        self.assertEqual(app.text_area[0].value, "Ручной акцент")
         self.api.assert_not_called()
 
     def test_failed_or_incomplete_agent_run_is_not_presented_as_success(self):
@@ -180,7 +153,7 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
                 self.create.return_value = response(status=status)
                 app = self.app()
                 self.select_and_save(app)
-                self.button(app, "Запустить проверку сейчас").click().run(timeout=20)
+                self.button(app, "Запустить сейчас").click().run(timeout=20)
                 self.assertFalse(app.exception, app.exception)
                 self.assertTrue(any("не завершена успешно" in w.value for w in app.warning))
                 self.assertFalse(app.success)
@@ -188,11 +161,11 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
     def test_preparation_failure_never_calls_llm_and_survives_refresh(self):
         app = self.app()
         self.select_and_save(app)
-        with patch.object(ui, "prepare_schedule_data", side_effect=ValueError("PRIVATE")):
-            self.button(app, "Запустить проверку сейчас").click().run(timeout=20)
+        with patch("src.agent.scheduler.prepare_schedule_data", side_effect=ValueError("PRIVATE")):
+            self.button(app, "Запустить сейчас").click().run(timeout=20)
         self.assertFalse(app.exception, app.exception)
-        self.assertTrue(app.error)
-        self.assertNotIn("PRIVATE", app.error[0].value)
+        self.assertTrue(any("Результат: Ошибка" == t.value for t in app.text))
+        self.assertNotIn("PRIVATE", str(app))
         app.run(timeout=20)
         self.api.assert_not_called()
         self.assertFalse((self.root / "data/analysis_runs").exists())

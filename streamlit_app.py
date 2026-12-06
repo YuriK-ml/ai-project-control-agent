@@ -12,11 +12,11 @@ from src.adapters.project_server.adapter import (
 )
 from src.agent.analyzer import analyze_project
 from src.agent.letters import generate_letters, load_letters
-from src.agent.runner import run_agent
 from src.agent.result import replace_version_ids
-from src.agent.trace import list_runs
+from src.agent.trace import list_runs, load_run
 from src.agent.preparation import prepare_schedule_data
-from src.agent.settings import load_settings, save_settings
+from src.agent.settings import load_settings
+from src.agent.scheduler import save_job, delete_job, load_state, run_due
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
@@ -294,48 +294,81 @@ def render_archive(directory: Path) -> None:
 
 def render_agent_settings(project_root: Path, names: dict) -> None:
     st.header("Настройки агента")
-    st.info("Автоматический запуск по расписанию пока не настроен")
+    st.caption("Расписание выполняется внешним вызовом --run-due. Сам Streamlit не запускает контроль автоматически.")
     try:
-        saved = load_settings(project_root / "data/agent_settings.json")
+        settings = load_settings(project_root / "data/agent_settings.json")
+        state = load_state(project_root)
     except (OSError, ValueError):
-        st.error("Не удалось прочитать настройки агента. Проверьте локальный файл настроек.")
+        st.error("Не удалось прочитать задания или состояние расписания. Проверьте локальные JSON.")
         return
-    unavailable = set(saved["schedules"]) - set(names)
-    if unavailable:
-        st.warning("Некоторые сохранённые графики недоступны. Проверьте выбор перед сохранением или запуском.")
-    keys = st.multiselect("Графики", list(names), default=[key for key in saved["schedules"] if key in names],
-                          format_func=names.__getitem__, key="agent_settings_schedules")
-    interval = st.selectbox("Периодичность контроля", (12, 24), index=(12, 24).index(saved["interval_hours"]),
-                            format_func=lambda hours: f"Каждые {hours} часов", key="agent_settings_interval")
-    request = st.text_area("Задача для анализа (необязательно)", value=saved["analysis_request"],
-                           max_chars=2000, key="agent_settings_request")
-    if st.button("Сохранить настройки", disabled=not keys):
+    jobs = {job["id"]: job for job in settings["jobs"]}
+    if "legacy" in settings:
+        st.warning("Найдены прежние настройки. Они не запускаются автоматически. Проверьте их и явно создайте новое задание.")
+    if "agent_job_select_next" in st.session_state:
+        st.session_state["agent_job_select"] = st.session_state.pop("agent_job_select_next")
+    if st.session_state.get("agent_job_select") not in jobs:
+        st.session_state["agent_job_select"] = None
+    selected = st.selectbox("Задание контроля", [None] + list(jobs), key="agent_job_select",
+                            format_func=lambda key: "Новое задание" if key is None else jobs[key]["name"])
+    current = jobs[selected] if selected else settings.get("legacy", {})
+    suffix = selected or "new"
+    name = st.text_input("Название задания", value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix)
+    if set(current.get("schedules", [])) - set(names):
+        st.warning("Некоторые сохранённые графики недоступны. Проверьте выбор.")
+    keys = st.multiselect("Графики", list(names), default=[key for key in current.get("schedules", []) if key in names],
+                          format_func=names.__getitem__, key="agent_job_schedules_" + suffix)
+    interval = st.selectbox("Периодичность контроля", (1, 3, 12, 24),
+                            index=(1, 3, 12, 24).index(current.get("interval_hours", 24)),
+                            format_func=lambda hours: f"Каждые {hours} ч", key="agent_job_interval_" + suffix)
+    request = st.text_area("Задача для анализа (необязательно)", value=current.get("analysis_request", ""),
+                           max_chars=2000, key="agent_job_request_" + suffix)
+    enabled = st.checkbox("Включено", value=current["enabled"] if selected else False, key="agent_job_enabled_" + suffix)
+    if st.button("Сохранить задание" if selected else "Создать задание", disabled=not keys or not name.strip()):
         try:
-            save_settings(project_root / "data/agent_settings.json", keys, interval, request)
-            st.success("Настройки сохранены. Автоматический запуск по расписанию пока не настроен.")
-        except (OSError, ValueError):
-            st.error("Не удалось сохранить настройки агента.")
-    st.caption("Разовая проверка использует текущий выбор графиков и сегодняшнюю дату анализа.")
-    if st.button("Запустить проверку сейчас", disabled=not keys or st.session_state.get("agent_settings_running", False)):
-        if monotonic() - st.session_state.get("agent_settings_finished", float("-inf")) < 5:
-            st.info("Повторное нажатие пропущено. Дождитесь 5 секунд перед новым запуском.")
-        else:
-            st.session_state["agent_settings_running"] = True
-            st.session_state.pop("agent_settings_error", None)
-            try:
-                with st.spinner("Выполняется проверка агентом..."):
-                    day = date.today()
-                    schedules, findings = prepare_schedule_data(project_root / "data/fixtures/planr", keys, day)
-                    run_agent(schedules, findings, day, trace_directory=project_root / "data/analysis_runs",
-                              terminal_output=False, analysis_request=request)
-            except Exception:
-                st.session_state["agent_settings_error"] = "Проверка или сохранение результата не выполнены. Проверьте настройки и доступность сервисов."
-            finally:
-                st.session_state["agent_settings_running"] = False
-                st.session_state["agent_settings_finished"] = monotonic()
+            job_id = save_job(project_root, name=name, schedules=keys, interval_hours=interval,
+                              analysis_request=request, enabled=enabled, job_id=selected)
+            st.session_state["agent_job_select_next"] = job_id
             st.rerun()
+        except (OSError, ValueError, RuntimeError) as error:
+            st.error(str(error) if isinstance(error, (ValueError, RuntimeError)) else "Не удалось сохранить задание.")
+    if selected:
+        entry = state["jobs"].get(selected, {})
+        labels = {"never": "Ещё не запускалось", "running": "Выполняется", "completed": "Успешно", "failed": "Ошибка",
+                  "incomplete": "Не завершено", "interrupted": "Прервано; немедленный повтор не выполняется"}
+        st.text("Состояние: " + ("Включено" if current["enabled"] else "Приостановлено"))
+        st.text("Последний запуск: " + format_moscow_time(entry.get("last_started_at")))
+        st.text("Следующий запуск: " + format_moscow_time(entry.get("next_run_at")))
+        st.text("Результат: " + labels.get(entry.get("status"), "Ещё не запускалось"))
+        st.caption("Запуск сейчас использует сохранённые параметры задания и сегодняшнюю дату. Изменения сначала сохраните.")
+        if st.button("Запустить сейчас"):
+            if monotonic() - st.session_state.get("agent_settings_finished", float("-inf")) < 5:
+                st.info("Повторное нажатие пропущено. Дождитесь 5 секунд.")
+            else:
+                try:
+                    st.session_state.pop("agent_settings_error", None)
+                    with st.spinner("Выполняется проверка агентом..."):
+                        run_due(project_root, job_id=selected)
+                except (OSError, ValueError, RuntimeError):
+                    st.session_state["agent_settings_error"] = "Проверка недоступна: другой запуск уже выполняется или локальные данные недоступны."
+                finally:
+                    st.session_state["agent_settings_finished"] = monotonic()
+                st.rerun()
+        if st.button("Удалить задание"):
+            try:
+                delete_job(project_root, selected)
+                st.session_state["agent_job_select_next"] = None
+                st.rerun()
+            except (OSError, ValueError, RuntimeError):
+                st.error("Не удалось удалить задание. Возможно, агент сейчас выполняет анализ.")
+        if entry.get("run_id") and st.button("Открыть отчёт задания"):
+            st.session_state["agent_job_report"] = entry["run_id"]
     if st.session_state.get("agent_settings_error"):
         st.error(st.session_state["agent_settings_error"])
+    if st.session_state.get("agent_job_report"):
+        try:
+            render_analysis_run(load_run(project_root / "data/analysis_runs" / (st.session_state["agent_job_report"] + ".json")))
+        except ValueError:
+            st.error("Отчёт задания недоступен. Проверьте архив.")
     runs, errors = list_runs(project_root / "data/analysis_runs")
     if errors:
         st.warning("Не удалось прочитать некоторые файлы архива анализов.")
