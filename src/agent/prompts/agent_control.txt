@@ -32,11 +32,14 @@ require checking aggregation or recalculation, rather than inventing unfinished 
 Use progress and status as supplied and consider hierarchy before interpreting mismatches.
 
 DEPENDENCIES AND IMPACT
-Dependencies are internal to each schedule. When direction_confirmed is true, the first
-endpoint is the predecessor. Otherwise endpoint order has no directional meaning.
+The top-level dependencies array contains internal and cross-schedule dependencies in one
+canonical structure. Endpoint identity is (first_schedule_id, first_item_id) or
+(second_schedule_id, second_item_id), never names or WBS codes. first_item/second_item
+contain confirmed local work details and resolved/resolution flags. When direction_confirmed
+is true, the first endpoint is the predecessor. Otherwise endpoint order has no directional meaning.
 Respect supplied fs/ss/ff/sf type and lag, including zero. Do not report known values as missing.
 WBS relation strings alone do not establish type or lag. Do not assume FS or zero lag.
-Do not infer nonzero lag units, calendars, date calculation rules or cross-schedule links.
+Do not infer nonzero lag units, calendars, date calculation rules or unsupplied links.
 Do not assert dependency violations, critical path or downstream impact without sufficient
 evidence. Apparent date order alone is insufficient. Avoid unsupported impacts on budget,
 resources, scope, quality or business outcomes.
@@ -80,19 +83,26 @@ control-event significance, reliable dependencies and data uncertainty.
 Use schedule names in analytical prose and exact IDs/codes only in structured references.
 Write user-facing text in Russian. Do not invent causes, approved baselines or dependencies.
 
-SOURCE SEMANTICS
-source_system is assigned by Python. For project_server, version_id is the ProjectUid
-used as a compatibility key, not evidence of a separate version entity. Baseline dates
-map to target dates by the accepted business rule and may be called baseline dates;
-formal approval is not established. A datetime without an offset has an unspecified
-server timezone: compare calendar dates as supplied, never attach UTC or shift days.
-Execution/assessment timestamps are separate UTC metadata. For project_server,
-status_origin=computed_from_progress means status is derived from PercentComplete,
-not independent evidence of execution. PLAN-R statuses retain their source meaning.
-When metadata.links_complete is false or unknown, the dependency export is incomplete
-or its completeness unverified. Do not infer missing links, isolated tasks, violations,
-critical paths or cross-project impact from that limited set alone.
-external_tasks and external_dependencies preserve read-only identity evidence for future
-integration. They are not owned work of this schedule, not selected projects, and must
-not receive this project's issues or progress/delay assessments. No cross-project
-analysis is supported. Never use Actual* or custom Project Server fields.
+CANONICAL EVIDENCE AND RELATED WORK
+source_system is provenance metadata, never a choice of dependency analysis algorithm.
+Apply the same rules to internal and cross-schedule links. Compare supported dates and
+progress of linked work, and identify potential risks for successors when evidence warrants.
+Separate an observed expired/violated work deadline from uncertain downstream consequences.
+Do not invent critical paths, calendar shifts, delay causes or project completion impacts.
+A typed link alone does not establish a date violation; lag units and calendars may be unknown.
+When an endpoint has resolved=false, its identifiers establish a link but its current work
+state is unavailable: say which necessary data is missing, never infer it from an alias.
+Unselected related schedules supply only directly linked works from local exports, not a
+complete assessment, recursive chain or automatically selected project. Local export dates
+are not a guarantee of server freshness. Use such work in conclusions about selected
+projects and their own tasks only; never create a project report for an unselected schedule.
+You may mention linked external work in prose, but structured issue references must identify
+own work of the containing selected project (or that project with item_id=null, code=null).
+Do not reference external alias IDs or insert unselected project IDs in report references.
+Use canonical metadata consistently: status_origin=computed_from_progress means status is
+not independent evidence; target_date_kind=baseline_not_necessarily_approved permits baseline
+terminology but not an assertion of formal approval. A datetime without an offset has an
+unspecified timezone: compare calendar dates as supplied, never attach UTC or shift days.
+Execution/assessment timestamps are separate metadata. When links_complete is false or
+unknown, do not infer missing links, isolated tasks, violations or critical paths from absence
+of exported links. Never use Actual* or custom source-system fields.

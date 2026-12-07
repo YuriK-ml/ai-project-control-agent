@@ -88,14 +88,14 @@ class AgentContextTest(unittest.TestCase):
             [ProjectSchedule("v1", "Schedule", [self.child, self.root, self.orphan], dependencies)],
             {"v1": [self.finding]}, date(2026, 11, 14),
         ))
-        context = context["schedules"][0]
-        self.assertEqual(context["dependencies"], [
-            {"first_item_id": self.root.id, "second_item_id": self.child.id, "first_code": "100", "second_code": "101", "type": "ss", "lag": -5,
-             "version_id": "v1", "direction_confirmed": True},
-            {"first_item_id": self.child.id, "second_item_id": self.orphan.id, "first_code": "101", "second_code": "102", "type": "ff", "lag": 0,
-             "version_id": "v1", "direction_confirmed": False},
-        ])
-        self.assertEqual(context["findings"], self.context["findings"])
+        first, second = context["dependencies"]
+        self.assertEqual((first["first_schedule_id"],first["second_schedule_id"]),("v1","v1"))
+        self.assertEqual((first["first_item_id"],first["second_item_id"]),(self.root.id,self.child.id))
+        self.assertEqual((first["first_item"]["code"],first["second_item"]["code"]),("100","101"))
+        self.assertEqual((first["type"],first["lag"],first["direction_confirmed"]),("ss",-5,True))
+        self.assertEqual((second["type"],second["lag"],second["direction_confirmed"]),("ff",0,False))
+        self.assertTrue(all(d["first_item"]["resolved"] and d["second_item"]["resolved"] for d in context["dependencies"]))
+        self.assertEqual(context["schedules"][0]["findings"], self.context["findings"])
 
     def test_dates_are_iso_and_missing_dates_are_null(self):
         self.assertEqual(json.loads(self.raw)["as_of_date"], "2026-11-14")

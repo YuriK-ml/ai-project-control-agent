@@ -125,7 +125,7 @@ def load_project_schedule(project_dir: Path) -> ProjectSchedule:
             external_item_id=_external_uid(task.get("ExternalTaskUid")) if external else None,
         ))
     by_id = {item.id: item for item in items}
-    dependencies, external_links, link_ids = [], [], set()
+    dependencies, external_link_count, link_ids = [], 0, set()
     for link in links:
         uid = _uid(link["Id"])
         if uid in link_ids or link.get("ProjUid") != version_id:
@@ -139,12 +139,18 @@ def load_project_schedule(project_dir: Path) -> ProjectSchedule:
             raise ValueError("Project Server: unsupported dependency type")
         if lag is not None and (type(lag) not in (int, float) or not math.isfinite(lag)):
             raise ValueError("Project Server: invalid dependency lag")
-        if by_id[first].is_external or by_id[second].is_external:
-            external_links.append({k: link.get(k) for k in (
-                "Id", "ProjUid", "TaskStartId", "TaskEndId", "DependencyType", "LinkLag", "LinkLagDuration", "LinkLagFmt"
-            )})
-        else:
-            dependencies.append(ScheduleDependency(first, second, LINK_TYPES[kind], lag, version_id, True))
+        endpoints = []
+        external_link_count += int(by_id[first].is_external or by_id[second].is_external)
+        for item_id in (first, second):
+            item = by_id[item_id]
+            if item.is_external:
+                if item.source_version_id is None or item.external_item_id is None:
+                    raise ValueError("Project Server: external dependency endpoint has no source identity")
+                endpoints.append((item.source_version_id, item.external_item_id))
+            else:
+                endpoints.append((version_id, item.id))
+        dependencies.append(ScheduleDependency(endpoints[0][1], endpoints[1][1], LINK_TYPES[kind], lag,
+                                               version_id, True, endpoints[0][0], endpoints[1][0]))
     return ProjectSchedule(version_id, names[version_id], items, dependencies,
         source_system="project_server", metadata={
             "tasks_complete": manifest.get("tasks_complete"), "links_complete": manifest.get("links_complete"),
@@ -152,5 +158,5 @@ def load_project_schedule(project_dir: Path) -> ProjectSchedule:
             "status_origin": "computed_from_progress", "target_date_kind": "baseline_not_necessarily_approved",
             "invalid_progress_count": invalid_progress, "own_item_count": sum(not i.is_external for i in items),
             "external_task_count": sum(i.is_external for i in items), "exported_link_count": len(links),
-            "external_link_count": len(external_links),
-        }, external_dependencies=external_links)
+            "external_link_count": external_link_count,
+        })

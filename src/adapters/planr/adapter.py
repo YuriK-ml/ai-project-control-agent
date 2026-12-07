@@ -150,6 +150,8 @@ def load_project_schedule(schedule_dir: Path) -> ProjectSchedule:
                 lag=relation["lag"],
                 version_id=relation["versionId"],
                 direction_confirmed=direction_confirmed,
+                first_schedule_id=version_id,
+                second_schedule_id=version_id,
             )
         )
     return ProjectSchedule(version_id=version_id, name=name, items=items, dependencies=dependencies)

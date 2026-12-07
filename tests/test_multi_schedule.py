@@ -187,9 +187,9 @@ class MultiScheduleTest(unittest.TestCase):
         first, second = context["schedules"]
         self.assertIsNone(first["schedule"][0]["parent_code"])
         self.assertEqual(second["schedule"][1]["parent_code"], "10")
-        self.assertEqual(first["dependencies"], [])
-        self.assertEqual(second["dependencies"][0]["lag"], -3)
-        self.assertEqual(second["dependencies"][0]["first_item_id"], "same-id")
+        self.assertEqual(len(context["dependencies"]), 1)
+        self.assertEqual(context["dependencies"][0]["lag"], -3)
+        self.assertEqual(context["dependencies"][0]["first_item_id"], "same-id")
         self.assertEqual(first["findings"][0]["item_id"], "same-id")
         self.assertEqual(second["findings"][0]["item_id"], "other")
 
@@ -202,6 +202,7 @@ class MultiScheduleTest(unittest.TestCase):
         ])
         context = json.loads(build_context(
             [first, self.schedules[1]], self.findings, self.date
-        ))["schedules"][0]
-        self.assertIsNone(context["schedule"][0]["parent_code"])
-        self.assertIsNone(context["dependencies"][0]["second_code"])
+        ))
+        self.assertIsNone(context["schedules"][0]["schedule"][0]["parent_code"])
+        self.assertIsNone(context["dependencies"][0]["second_item"]["code"])
+        self.assertFalse(context["dependencies"][0]["second_item"]["resolved"])
