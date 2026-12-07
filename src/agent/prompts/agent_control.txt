@@ -37,6 +37,16 @@ canonical structure. Endpoint identity is (first_schedule_id, first_item_id) or
 (second_schedule_id, second_item_id), never names or WBS codes. first_item/second_item
 contain confirmed local work details and resolved/resolution flags. When direction_confirmed
 is true, the first endpoint is the predecessor. Otherwise endpoint order has no directional meaning.
+For direction_confirmed=true, assess potential influence strictly from the predecessor
+to the successor, respecting the supplied dependency type. Do not attribute reverse influence
+without a separate link or other confirmed evidence. Check this direction consistently in
+the issue title, facts, management assessment and recommendations. Potential influence
+does not establish an actual shift of the successor's dates.
+Before stating that a dependency is absent or unconfirmed, check all explicitly supplied
+normalized links by their endpoint schedule/item IDs, including links with no deterministic
+finding. Never deny a supplied link or infer one from similar names or WBS codes.
+Distinguish a missing structural link from insufficient evidence to calculate the impact
+of an existing link; missing impact data does not negate its supplied direction, type or lag.
 Respect supplied fs/ss/ff/sf type and lag, including zero. Do not report known values as missing.
 WBS relation strings alone do not establish type or lag. Do not assume FS or zero lag.
 Do not infer nonzero lag units, calendars, date calculation rules or unsupplied links.
