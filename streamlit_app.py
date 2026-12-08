@@ -1,20 +1,18 @@
-import os
-from datetime import date
 from pathlib import Path
 from time import monotonic
 
 import streamlit as st
+import pandas as pd
 from dotenv import load_dotenv
 
-from src.adapters.planr.adapter import SCHEDULE_NAMES, load_schedule_names
+from src.adapters.planr.adapter import SCHEDULE_NAMES, load_schedule_names, load_project_schedule
 from src.adapters.project_server.adapter import (
     load_schedule_names as load_project_server_names,
+    load_project_schedule as load_project_server_schedule,
 )
-from src.agent.analyzer import analyze_project
 from src.agent.letters import generate_letters, load_letters
 from src.agent.result import replace_version_ids
-from src.agent.trace import list_runs, load_run
-from src.agent.preparation import prepare_schedule_data
+from src.agent.trace import list_runs
 from src.agent.settings import load_settings
 from src.agent.scheduler import save_job, delete_job, load_state, run_due
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
@@ -98,7 +96,7 @@ def render_control_results(schedules, findings) -> None:
 
 
 def render_management_result(result: dict) -> None:
-    """The same presentation for current manual/agent results and saved reports."""
+    """Saved report presentation, including historical manual results."""
     projects = result["projects"]
     st.header("Управленческий отчёт")
     st.markdown(replace_version_ids(result["summary"], projects))
@@ -274,7 +272,7 @@ def render_letter_actions(run, drafts):
 
 
 def render_archive(directory: Path) -> None:
-    st.header("Архив анализов")
+    st.header("Отчёты")
     runs, errors = list_runs(directory)
     for error in errors:
         st.warning("Не удалось открыть файл архива: " + error)
@@ -288,106 +286,204 @@ def render_archive(directory: Path) -> None:
         mode = "Ручной" if run["mode"] == "manual" else "Агентный"
         return f"{format_moscow_time(run.get('started_at'))} · {mode} · " + "; ".join(p["name"] for p in run["projects"])
 
-    selected = st.selectbox("Сохранённый анализ", list(by_id), format_func=label)
+    if st.session_state.get("report_run_id") not in by_id:
+        st.session_state.pop("report_run_id", None)
+    selected = st.selectbox("Отчёт", list(by_id), format_func=label, key="report_run_id")
     render_analysis_run(by_id[selected])
 
 
+def open_report(run_id):
+    # Button callbacks run before the next render, so widget navigation stays valid.
+    st.session_state["main_section"] = "Дополнительно"
+    st.session_state["additional_section"] = "Отчёты"
+    st.session_state["report_run_id"] = run_id
+
+
+def interval_label(hours):
+    return {1: "Каждый час", 3: "Каждые 3 часа", 12: "Каждые 12 часов", 24: "Каждые 24 часа"}[hours]
+
+
 def render_agent_settings(project_root: Path, names: dict) -> None:
-    st.header("Настройки агента")
-    st.caption("Расписание выполняется внешним вызовом --run-due. Сам Streamlit не запускает контроль автоматически.")
+    st.header("Настройка и запуск агента")
     try:
         settings = load_settings(project_root / "data/agent_settings.json")
         state = load_state(project_root)
     except (OSError, ValueError):
-        st.error("Не удалось прочитать задания или состояние расписания. Проверьте локальные JSON.")
+        st.error("Не удалось прочитать задания. Обратитесь к администратору.")
         return
     jobs = {job["id"]: job for job in settings["jobs"]}
     if "legacy" in settings:
-        st.warning("Найдены прежние настройки. Они не запускаются автоматически. Проверьте их и явно создайте новое задание.")
+        st.warning("Найдены прежние настройки. Они не запускаются автоматически. Проверьте их и создайте задание.")
     if "agent_job_select_next" in st.session_state:
         st.session_state["agent_job_select"] = st.session_state.pop("agent_job_select_next")
-    if st.session_state.get("agent_job_select") not in jobs:
+    if "agent_job_select" not in st.session_state:
+        st.session_state["agent_job_select"] = next(iter(jobs), None)
+    if st.session_state["agent_job_select"] not in jobs:
         st.session_state["agent_job_select"] = None
     selected = st.selectbox("Задание контроля", [None] + list(jobs), key="agent_job_select",
-                            format_func=lambda key: "Новое задание" if key is None else jobs[key]["name"])
+                            format_func=lambda key: "Новое задание" if key is None else
+                            f"{jobs[key]['name']} · {interval_label(jobs[key]['interval_hours'])} · "
+                            + ("Включено" if jobs[key]["enabled"] else "Выключено"))
+    st.divider()
+    st.markdown("**Параметры задания**")
     current = jobs[selected] if selected else settings.get("legacy", {})
     suffix = selected or "new"
-    name = st.text_input("Название задания", value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix)
+    title, timing = st.columns([2, 1])
+    with title:
+        name = st.text_input("Название задания", value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix)
+    with timing:
+        interval = st.selectbox("Периодичность контроля", (1, 3, 12, 24),
+                                index=(1, 3, 12, 24).index(current.get("interval_hours", 24)),
+                                format_func=interval_label, key="agent_job_interval_" + suffix)
     if set(current.get("schedules", [])) - set(names):
         st.warning("Некоторые сохранённые графики недоступны. Проверьте выбор.")
     keys = st.multiselect("Графики", list(names), default=[key for key in current.get("schedules", []) if key in names],
                           format_func=names.__getitem__, key="agent_job_schedules_" + suffix)
-    interval = st.selectbox("Периодичность контроля", (1, 3, 12, 24),
-                            index=(1, 3, 12, 24).index(current.get("interval_hours", 24)),
-                            format_func=lambda hours: f"Каждые {hours} ч", key="agent_job_interval_" + suffix)
     request = st.text_area("Задача для анализа (необязательно)", value=current.get("analysis_request", ""),
-                           max_chars=2000, key="agent_job_request_" + suffix)
-    enabled = st.checkbox("Включено", value=current["enabled"] if selected else False, key="agent_job_enabled_" + suffix)
-    if st.button("Сохранить задание" if selected else "Создать задание", disabled=not keys or not name.strip()):
-        try:
-            job_id = save_job(project_root, name=name, schedules=keys, interval_hours=interval,
-                              analysis_request=request, enabled=enabled, job_id=selected)
-            st.session_state["agent_job_select_next"] = job_id
-            st.rerun()
-        except (OSError, ValueError, RuntimeError) as error:
-            st.error(str(error) if isinstance(error, (ValueError, RuntimeError)) else "Не удалось сохранить задание.")
-    if selected:
-        entry = state["jobs"].get(selected, {})
-        labels = {"never": "Ещё не запускалось", "running": "Выполняется", "completed": "Успешно", "failed": "Ошибка",
-                  "incomplete": "Не завершено", "interrupted": "Прервано; немедленный повтор не выполняется"}
-        st.text("Состояние: " + ("Включено" if current["enabled"] else "Приостановлено"))
-        st.text("Последний запуск: " + format_moscow_time(entry.get("last_started_at")))
-        st.text("Следующий запуск: " + format_moscow_time(entry.get("next_run_at")))
-        st.text("Результат: " + labels.get(entry.get("status"), "Ещё не запускалось"))
-        st.caption("Запуск сейчас использует сохранённые параметры задания и сегодняшнюю дату. Изменения сначала сохраните.")
-        if st.button("Запустить сейчас"):
+                           max_chars=2000, height=100, key="agent_job_request_" + suffix)
+    enabled = st.checkbox("Включено", value=current["enabled"] if selected else False, key="agent_job_enabled_" + suffix,
+                          help="После сохранения включает контроль по расписанию. Снимите флажок и сохраните, чтобы приостановить.")
+    st.caption("Для контроля по расписанию включите задание и сохраните. Запуск сейчас использует сохранённые параметры и сегодняшнюю дату.")
+    save, start, remove = st.columns(3)
+    with save:
+        if st.button("Сохранить задание" if selected else "Создать задание", disabled=not keys or not name.strip(),
+                     help="Сохраняет выбранные графики, периодичность, задачу и состояние контроля. Анализ не запускается."):
+            try:
+                job_id = save_job(project_root, name=name, schedules=keys, interval_hours=interval,
+                                  analysis_request=request, enabled=enabled, job_id=selected)
+                st.session_state["agent_job_select_next"] = job_id
+                st.rerun()
+            except (OSError, ValueError, RuntimeError):
+                st.error("Не удалось сохранить задание. Проверьте поля или повторите после завершения проверки.")
+    with start:
+        if st.button("Запустить сейчас", type="primary", disabled=selected is None,
+                     help="Однократно запускает агента с сохранёнными параметрами, даже для приостановленного задания. Изменения сначала сохраните."):
             if monotonic() - st.session_state.get("agent_settings_finished", float("-inf")) < 5:
                 st.info("Повторное нажатие пропущено. Дождитесь 5 секунд.")
             else:
                 try:
                     st.session_state.pop("agent_settings_error", None)
-                    with st.spinner("Выполняется проверка агентом..."):
+                    with st.spinner("Агент проверяет проекты..."):
                         run_due(project_root, job_id=selected)
                 except (OSError, ValueError, RuntimeError):
-                    st.session_state["agent_settings_error"] = "Проверка недоступна: другой запуск уже выполняется или локальные данные недоступны."
+                    st.session_state["agent_settings_error"] = "Проверка недоступна: другая проверка уже выполняется или данные недоступны."
                 finally:
                     st.session_state["agent_settings_finished"] = monotonic()
                 st.rerun()
-        if st.button("Удалить задание"):
+    with remove:
+        if st.button("Удалить задание", disabled=selected is None,
+                     help="Удаляет задание и его расписание. Сохранённые отчёты и письма остаются."):
             try:
                 delete_job(project_root, selected)
                 st.session_state["agent_job_select_next"] = None
                 st.rerun()
             except (OSError, ValueError, RuntimeError):
                 st.error("Не удалось удалить задание. Возможно, агент сейчас выполняет анализ.")
-        if entry.get("run_id") and st.button("Открыть отчёт задания"):
-            st.session_state["agent_job_report"] = entry["run_id"]
     if st.session_state.get("agent_settings_error"):
         st.error(st.session_state["agent_settings_error"])
-    if st.session_state.get("agent_job_report"):
-        try:
-            render_analysis_run(load_run(project_root / "data/analysis_runs" / (st.session_state["agent_job_report"] + ".json")))
-        except ValueError:
-            st.error("Отчёт задания недоступен. Проверьте архив.")
-    runs, errors = list_runs(project_root / "data/analysis_runs")
-    if errors:
-        st.warning("Не удалось прочитать некоторые файлы архива анализов.")
-    latest = next((run for run in runs if run["mode"] == "agent"), None)
-    if latest is None:
-        st.info("Сохранённых запусков агента пока нет.")
+    if selected:
+        entry = state["jobs"].get(selected, {})
+        labels = {"never": "Ещё не запускалось", "running": "Выполняется", "completed": "Успешно", "failed": "Ошибка",
+                  "incomplete": "Не завершено", "interrupted": "Прервано"}
+        st.caption("Контроль: " + ("Включён" if current["enabled"] else "Приостановлен"))
+        last, following = st.columns(2)
+        last.caption("Последний запуск: " + format_moscow_time(entry.get("last_started_at")))
+        following.caption("Следующий запуск: " + format_moscow_time(entry.get("next_run_at")))
+        st.text("Результат: " + labels.get(entry.get("status"), "Ещё не запускалось"))
+        if entry.get("status") in ("failed", "incomplete", "interrupted"):
+            st.warning("Проверка не завершена успешно. Подробности доступны в отчёте, если он сохранён.")
+        if entry.get("run_id"):
+            st.button("Открыть отчёт задания", on_click=open_report, args=(entry["run_id"],))
+
+
+def ordered_schedule_items(schedule):
+    """Presentation ordering only; keep source levels and values, including external rows."""
+    items = {item.id: item for item in schedule.items}
+    children = {}
+    for item in schedule.items:
+        parent = item.parent_id if item.parent_id in items else None
+        children.setdefault(parent, []).append(item)
+    ordered, seen = [], set()
+    def visit(item):
+        if item.id in seen:
+            return
+        seen.add(item.id)
+        ordered.append(item)
+        for child in children.get(item.id, []):
+            visit(child)
+    for item in children.get(None, []):
+        visit(item)
+    for item in schedule.items:
+        visit(item)
+    return ordered
+
+
+def schedule_rows(schedule):
+    ordered = ordered_schedule_items(schedule)
+    base_level = min((item.level for item in ordered), default=0)
+    statuses = {"not_started": "Не начато", "in_progress": "В работе", "completed": "Завершено"}
+    return [{
+        "WBS": item.code,
+        "Уровень": item.level,
+        "Наименование": "\u00a0" * (4 * max(0, item.level - base_level)) + (item.name or ""),
+        "Начало": item.start.date().isoformat() if item.start else "—",
+        "Окончание": item.finish.date().isoformat() if item.finish else "—",
+        "Прогресс, %": item.progress,
+        "Статус": statuses.get(item.status, item.status),
+        "Внешняя работа": item.is_external,
+    } for item in ordered]
+
+
+def schedule_table(schedule):
+    rows = schedule_rows(schedule)
+    table = pd.DataFrame(rows)
+    parents = {item.parent_id for item in schedule.items}
+    summaries = {index for index, item in enumerate(ordered_schedule_items(schedule))
+                 if item.type == "summary" or item.id in parents}
+    return table.style.set_uuid("schedule_viewer").apply(
+        lambda column: ["font-weight: bold" if index in summaries else "" for index in column.index],
+        subset=["Наименование"],
+    )
+
+
+def schedule_options(fixtures):
+    try:
+        server_names = load_project_server_names(fixtures.parent / "project_server")
+    except (OSError, ValueError, KeyError, TypeError):
+        st.error("Не удалось прочитать список графиков Project Server.")
+        server_names = {}
+    names = {key: name for key, name in load_schedule_names(fixtures).items() if (fixtures / key).is_dir()}
+    names.update({"project_server:" + uid: name for uid, name in server_names.items()})
+    return names
+
+
+def render_project_schedules(fixtures):
+    st.header("Графики проектов")
+    st.caption("Данные последней загруженной выгрузки могут отличаться от данных сохранённого отчёта")
+    names = schedule_options(fixtures)
+    if not names:
+        st.info("Нет доступных графиков.")
         return
-    st.subheader("Последний запуск агента")
-    st.text("Выполнение: " + format_moscow_time(latest.get("started_at")))
-    st.text("Дата анализа: " + latest["analysis_date"])
-    st.text("Графики: " + "; ".join(project["name"] for project in latest["projects"]))
-    if latest["status"] == "completed":
-        st.success("Проверка завершена успешно. Отчёт сохранён в архиве анализов.")
-    else:
-        st.warning("Проверка не завершена успешно. Результат запуска сохранён в архиве анализов.")
-    if st.button("Открыть отчёт", key="agent_settings_open_" + latest["run_id"]):
-        st.session_state["agent_settings_report"] = latest["run_id"]
-    if st.session_state.get("agent_settings_report") == latest["run_id"]:
-        render_analysis_run(latest)
+    if st.session_state.get("schedule_viewer_project") not in names:
+        st.session_state.pop("schedule_viewer_project", None)
+    key = st.selectbox("Проект", list(names), format_func=names.__getitem__, key="schedule_viewer_project")
+    try:
+        schedule = (load_project_server_schedule(fixtures.parent / "project_server" / key.split(":", 1)[1])
+                    if key.startswith("project_server:") else load_project_schedule(fixtures / key))
+        st.dataframe(schedule_table(schedule), height=520, hide_index=True, width="stretch",
+                     key="schedule_viewer_table_" + key,
+                     column_config={
+                         "WBS": st.column_config.TextColumn(width=100),
+                         "Уровень": st.column_config.NumberColumn(width=70),
+                         "Наименование": st.column_config.TextColumn(width=420),
+                         "Начало": st.column_config.TextColumn(width=110),
+                         "Окончание": st.column_config.TextColumn(width=110),
+                         "Прогресс, %": st.column_config.NumberColumn(width=110, format="%.0f"),
+                         "Статус": st.column_config.TextColumn(width=120),
+                         "Внешняя работа": st.column_config.CheckboxColumn(width=120),
+                     })
+    except (OSError, ValueError, KeyError, TypeError):
+        st.error("Не удалось открыть график. Проверьте загруженную выгрузку.")
 
 
 def main() -> None:
@@ -396,57 +492,21 @@ def main() -> None:
     fixtures = project_root / "data/fixtures/planr"
     st.set_page_config(page_title="AI Project Control Agent")
     st.title("AI Project Control Agent")
-    st.caption("Интеллектуальный контроль исполнения проекта")
+    st.caption("Интеллектуальный контроль исполнения проектов")
     st.image(str(project_root / "assets/project_control_hero.png"), width="stretch")
-    view = st.radio("Просмотр", ("Новый анализ", "Архив анализов", "Настройки агента"), horizontal=True)
-    if view == "Архив анализов":
+    section = st.radio("Раздел", ("Агент", "Дополнительно"), horizontal=True,
+                       label_visibility="collapsed", key="main_section")
+    if section == "Агент":
+        render_agent_settings(project_root, schedule_options(fixtures))
+        return
+    # Default tabs switch entirely in the browser: the dataframe stays mounted.
+    reports, schedules, knowledge = st.tabs(["Отчёты", "Графики проектов", "База знаний (RAG)"])
+    with reports:
         render_archive(project_root / "data/analysis_runs")
-        return
-    if view == "Новый анализ":
+    with schedules:
+        render_project_schedules(fixtures)
+    with knowledge:
         render_knowledge_base(project_root)
-    try:
-        server_names = load_project_server_names(fixtures.parent / "project_server")
-    except (OSError, ValueError, KeyError, TypeError):
-        st.error("Не удалось прочитать локальный каталог Project Server.")
-        server_names = {}
-    if view != "Настройки агента" and not any((fixtures / key).is_dir() for key in SCHEDULE_NAMES) and not server_names:
-        st.info("Графики в data/fixtures/planr не найдены.")
-        return
-    if "schedule_names" not in st.session_state:
-        st.session_state["schedule_names"] = load_schedule_names(fixtures)
-    names = {key: name for key, name in st.session_state["schedule_names"].items() if (fixtures / key).is_dir()}
-    names.update({"project_server:" + uid: name for uid, name in server_names.items()})
-    if view == "Настройки агента":
-        render_agent_settings(project_root, names)
-        return
-    keys = st.multiselect("Графики", list(names), default=["schedule_01"] if (fixtures / "schedule_01").is_dir() else [], format_func=names.__getitem__)
-    day = st.date_input("Дата анализа", value=date.today())
-    request = st.text_area("Задача для анализа (необязательно)", value=st.session_state.get("manual_analysis_request", ""),
-                           max_chars=2000, key="manual_analysis_request_input")
-    st.session_state["manual_analysis_request"] = request
-    st.subheader("Ручной анализ")
-    use_rag = st.checkbox("Использовать RAG (корпоративные регламенты)", value=True)
-    start_manual = st.button("Провести анализ", type="primary", disabled=not keys)
-    selection = (tuple(sorted(keys)), day, use_rag, request)
-    saved = st.session_state.get("project_analysis")
-    if saved is not None and saved["selection"] != selection:
-        st.session_state.pop("project_analysis", None)
-    if not keys:
-        return
-    if start_manual:
-        st.session_state.pop("project_analysis", None)
-        try:
-            with st.spinner("Выполняется анализ..."):
-                schedules, findings = prepare_schedule_data(fixtures, keys, day)
-                run = analyze_project(schedules, findings, day, use_rag=use_rag, analysis_request=request)
-            st.session_state["project_analysis"] = {"selection": selection, "result": run}
-        except Exception as error:
-            st.error(str(error) if isinstance(error, (ValueError, RuntimeError)) else "Анализ или сохранение не выполнены.")
-            return
-    saved = st.session_state.get("project_analysis")
-    if saved is None:
-        return
-    render_analysis_run(saved["result"])
 
 
 if __name__ == "__main__":

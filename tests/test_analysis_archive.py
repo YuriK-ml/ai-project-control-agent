@@ -87,16 +87,16 @@ class AnalysisArchiveTest(unittest.TestCase):
         spec=importlib.util.spec_from_file_location("archive_ui",Path(__file__).resolve().parents[1]/"streamlit_app.py")
         ui=importlib.util.module_from_spec(spec)
         with patch.dict("sys.modules",{"streamlit":st}):spec.loader.exec_module(ui)
-        st.radio.return_value="Архив анализов";st.selectbox.return_value=value["run_id"];st.button.return_value=False
+        st.radio.return_value="Дополнительно";st.tabs.return_value=[MagicMock(),MagicMock(),MagicMock()];st.selectbox.return_value=value["run_id"];st.button.return_value=False
         with patch.dict(os.environ,{},clear=True),patch.object(ui,"load_dotenv"),patch.object(
             ui,"load_schedule_names") as names,patch("src.agent.preparation.load_project_schedule") as load,patch.object(
-            ui,"render_knowledge_base") as kb,patch.object(ui,"analyze_project") as analyze,patch(
+            ui,"render_knowledge_base") as kb,patch.object(ui,"render_project_schedules"),patch("src.agent.analyzer.analyze_project") as analyze,patch(
             "src.agent.scheduler.run_agent") as agent,patch.object(ui,"load_letters",return_value=None),patch.object(ui,"generate_letters") as letters,patch(
             "openai.OpenAI") as api,patch("src.rag.search.search") as search,patch.object(
             ui,"list_runs",side_effect=lambda p:list_runs(self.directory)) as listing,patch.object(
             ui,"__file__",str(self.directory/"streamlit_app.py")):
             ui.main()
-        for unused in (names,load,kb,analyze,agent,letters,api,search):unused.assert_not_called()
+        for unused in (names,load,analyze,agent,letters,api,search):unused.assert_not_called()
         st.markdown.assert_any_call(value["management_result"]["summary"])
         st.button.assert_called_once_with("Подготовить письма",key="letters_"+value["run_id"]);st.dataframe.assert_not_called()
         self.assertEqual(listing.call_args.args[0].name,"analysis_runs")

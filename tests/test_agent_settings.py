@@ -6,6 +6,8 @@ from contextlib import ExitStack
 from datetime import date
 from pathlib import Path
 from unittest.mock import patch
+from copy import deepcopy
+from dataclasses import replace
 
 from streamlit.testing.v1 import AppTest
 
@@ -39,6 +41,8 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.stack.enter_context(patch.object(ui, "render_knowledge_base"))
         self.stack.enter_context(patch.object(ui, "load_schedule_names", return_value={"schedule_01": "Project 1"}))
         self.stack.enter_context(patch.object(ui, "load_project_server_names", return_value={SERVER_ID: "Project 2"}))
+        self.viewer_planr = self.stack.enter_context(patch.object(ui, "load_project_schedule", return_value=self.sources[0]))
+        self.viewer_server = self.stack.enter_context(patch.object(ui, "load_project_server_schedule", return_value=self.sources[1]))
         self.stack.enter_context(patch("src.agent.preparation.load_project_schedule", return_value=self.sources[0]))
         self.stack.enter_context(patch("src.agent.preparation.load_project_server_schedule", return_value=self.sources[1]))
         self.stack.enter_context(patch.dict(os.environ, {"OPENAI_API_KEY": "synthetic-test"}))
@@ -54,7 +58,14 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.assertFalse(app.exception, app.exception)
         self.assertNotIn("Агентный контроль (экспериментальный)", [b.label for b in app.button])
         self.assertNotIn("Выводить трассу в терминал", [c.label for c in app.checkbox])
-        app.radio[0].set_value("Настройки агента").run(timeout=20)
+        self.assertEqual(app.radio[0].value, "Агент")
+        self.assertNotIn("Провести анализ", [b.label for b in app.button])
+        self.assertTrue(any("Параметры задания" in text.value for text in app.markdown))
+        self.assertTrue(app.checkbox[0].help)
+        for label in ("Создать задание", "Сохранить задание", "Запустить сейчас", "Удалить задание"):
+            for button in app.button:
+                if button.label == label:
+                    self.assertTrue(button.help)
         self.assertFalse(app.exception, app.exception)
         return app
 
@@ -78,6 +89,8 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.select_and_save(app)
         job = load_settings(self.root / "data/agent_settings.json")["jobs"][0]
         self.assertFalse(job["enabled"])
+        self.assertIn("Контроль сроков · Каждые 12 часов · Выключено",
+                      app.selectbox(key="agent_job_select").options)
         restored = self.app()
         restored.selectbox(key="agent_job_select").set_value(job["id"]).run(timeout=20)
         self.assertEqual(restored.multiselect[0].value, self.keys)
@@ -114,16 +127,18 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.create.assert_called_once()
         self.button(app, "Открыть отчёт задания").click().run(timeout=20)
         self.assertTrue(any(h.value == "Управленческий отчёт" for h in app.header))
+        self.assertEqual(app.radio[0].value, "Дополнительно")
+        self.assertEqual([tab.label for tab in app.tabs], ["Отчёты", "Графики проектов", "База знаний (RAG)"])
         self.assertFalse(app.expander)
         reopened = self.app()
-        reopened.radio[0].set_value("Архив анализов").run(timeout=20)
+        reopened.radio[0].set_value("Дополнительно").run(timeout=20)
         self.assertFalse(reopened.exception, reopened.exception)
         self.assertTrue(any(h.value == "Управленческий отчёт" for h in reopened.header))
         self.create.assert_called_once()
         self.rag.assert_not_called()
         self.generate.assert_not_called()
 
-    def test_edit_enable_delete_and_manual_request_independence(self):
+    def test_edit_enable_delete_and_navigation_preserves_job(self):
         app = self.app()
         self.request = "Контроль агента"
         self.select_and_save(app)
@@ -133,18 +148,17 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.button(app, "Сохранить задание").click().run(timeout=20)
         job = load_settings(self.root / "data/agent_settings.json")["jobs"][0]
         self.assertTrue(job["enabled"])
+        self.assertIn("Контроль сроков · Каждые 3 часа · Включено",
+                      app.selectbox(key="agent_job_select").options)
         self.assertEqual(job["interval_hours"], 3)
         self.assertIsNotNone(load_state(self.root)["jobs"][job_id]["next_run_at"])
-        app.radio[0].set_value("Новый анализ").run(timeout=20)
-        app.text_area(key="manual_analysis_request_input").set_value("Ручной акцент").run(timeout=20)
-        app.radio[0].set_value("Настройки агента").run(timeout=20)
+        app.radio[0].set_value("Дополнительно").run(timeout=20)
+        app.radio[0].set_value("Агент").run(timeout=20)
         app.selectbox(key="agent_job_select").set_value(job_id).run(timeout=20)
         self.assertEqual(app.text_area[0].value, self.request)
         self.button(app, "Удалить задание").click().run(timeout=20)
         self.assertEqual(load_settings(self.root / "data/agent_settings.json"), {"jobs": []})
         self.assertFalse(load_state(self.root)["jobs"])
-        app.radio[0].set_value("Новый анализ").run(timeout=20)
-        self.assertEqual(app.text_area[0].value, "Ручной акцент")
         self.api.assert_not_called()
 
     def test_failed_or_incomplete_agent_run_is_not_presented_as_success(self):
@@ -169,6 +183,84 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         app.run(timeout=20)
         self.api.assert_not_called()
         self.assertFalse((self.root / "data/analysis_runs").exists())
+
+    def test_viewer_both_sources_are_read_only_and_independent_of_reports(self):
+        self.sources[0].items[0].progress = 62.7
+        original = deepcopy(self.sources)
+        app = self.app()
+        with patch.object(ui, "run_due") as run, patch("src.workflows.schedule_actuality.check_schedule_actuality") as checks:
+            app.radio[0].set_value("Дополнительно").run(timeout=20)
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(len(app.dataframe), 1)
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Наименование"], "Work 1")
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Прогресс, %"], 62.7)
+            columns = json.loads(app.dataframe[0].proto.columns)
+            self.assertEqual(columns["Прогресс, %"]["type_config"]["format"], "%.0f")
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Начало"], "—")
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Окончание"], "2026-11-12")
+            self.assertFalse(app.tabs[1].button)
+            app.selectbox(key="schedule_viewer_project").set_value("project_server:" + SERVER_ID).run(timeout=20)
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Наименование"], "Work 2")
+            self.viewer_server.assert_called_once_with(self.root / "data/fixtures/project_server" / SERVER_ID)
+            self.assertTrue(any("Данные последней загруженной выгрузки" in c.value for c in app.caption))
+            run.assert_not_called()
+            checks.assert_not_called()
+        self.assertEqual(self.sources, original)
+        self.assertEqual(list(self.root.rglob("*.json")), [])
+        self.api.assert_not_called()
+        self.rag.assert_not_called()
+        self.generate.assert_not_called()
+
+    def test_viewer_handles_missing_or_broken_data_and_rag_is_separate(self):
+        app = self.app()
+        app.radio[0].set_value("Дополнительно").run(timeout=20)
+        with patch.object(ui, "schedule_options", return_value={}):
+            app.run(timeout=20)
+            self.assertTrue(any("Нет доступных графиков" in i.value for i in app.info))
+            self.assertFalse(app.dataframe)
+        self.viewer_planr.side_effect = ValueError("bad export")
+        app.run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        self.assertTrue(app.error)
+        ui.render_knowledge_base.assert_called_with(self.root)
+        self.api.assert_not_called()
+
+
+class ScheduleRowsTest(unittest.TestCase):
+    def test_interval_labels(self):
+        self.assertEqual([ui.interval_label(hours) for hours in (1, 3, 12, 24)],
+                         ["Каждый час", "Каждые 3 часа", "Каждые 12 часов", "Каждые 24 часа"])
+
+    def test_hierarchy_order_indents_and_original_values(self):
+        source = schedules(1)[0]
+        parent = replace(source.items[0], id="parent", code="1", name="Parent", level=1)
+        child = replace(parent, id="child", parent_id="parent", code="1.1", name="Child", level=2, is_external=True)
+        source.items = [child, parent]
+        original = deepcopy(source)
+        rows = ui.schedule_rows(source)
+        self.assertEqual([r["WBS"] for r in rows], ["1", "1.1"])
+        self.assertEqual(rows[1]["Наименование"], "\u00a0" * 4 + "Child")
+        self.assertEqual(rows[1]["Уровень"], 2)
+        self.assertTrue(rows[1]["Внешняя работа"])
+        self.assertEqual(rows[1]["Окончание"], child.finish.date().isoformat())
+        self.assertEqual(rows[1]["Начало"], "—")
+        self.assertEqual(rows[1]["Статус"], "В работе")
+        self.assertEqual(source, original)
+
+    def test_summary_bold_uses_structure_or_explicit_type_not_names_or_wbs(self):
+        source = schedules(1)[0]
+        parent = replace(source.items[0], id="parent", name="Same name", code="9.9")
+        child = replace(parent, id="child", parent_id="parent", level=1, code="9.9.1")
+        explicit = replace(parent, id="summary", type="summary", code="leaf-looking")
+        leaf = replace(parent, id="leaf", code="1")
+        source.items = [parent, child, explicit, leaf]
+        styled = ui.schedule_table(source)
+        styled._compute()
+        self.assertIn(("font-weight", "bold"), styled.ctx[(0, 2)])
+        self.assertIn(("font-weight", "bold"), styled.ctx[(2, 2)])
+        self.assertFalse(styled.ctx[(1, 2)])
+        self.assertFalse(styled.ctx[(3, 2)])
 
 
 if __name__ == "__main__":

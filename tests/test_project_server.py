@@ -175,12 +175,13 @@ class ProjectServerTest(unittest.TestCase):
             ui,"load_schedule_names",return_value={"schedule_01":"PLAN-R"}), patch.object(
             ui,"load_project_server_names",return_value={uid("project"):"Synthetic Project Server"}), patch.object(
             Path,"is_dir",return_value=True):
-            ui.main()
-        self.assertIn("project_server:" + uid("project"), st.multiselect.call_args.args[1])
+            names = ui.schedule_options(self.root / "planr")
+        self.assertIn("project_server:" + uid("project"), names)
         server = load_project_schedule(self.folder)
         with patch("src.agent.preparation.load_project_schedule",return_value=schedules(1)[0]), patch(
             "src.agent.preparation.load_project_server_schedule",return_value=server) as loader:
-            loaded, findings = ui.prepare_schedule_data(self.root / "planr", ["schedule_01","project_server:"+server.version_id],date(2026,12,5))
+            from src.agent.preparation import prepare_schedule_data
+            loaded, findings = prepare_schedule_data(self.root / "planr", ["schedule_01","project_server:"+server.version_id],date(2026,12,5))
         loader.assert_called_once_with(self.root / "project_server" / server.version_id)
         self.assertEqual([s.source_system for s in loaded],["planr","project_server"])
         self.assertEqual(len(findings[server.version_id]),2)
