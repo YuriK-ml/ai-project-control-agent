@@ -5,6 +5,9 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Использовано {used} из {limit} запусков. Осталось {remaining}": "Used {used} of {limit} runs. Remaining: {remaining}",
+    "Суточный лимит исчерпан. Задания приостановлены; после смены суток включите их вручную.":
+        "Daily limit reached. Jobs are paused; enable them manually after the day changes.",
     "Язык отчёта": "Report language", "Язык отчёта: ": "Report language: ",
     "Принято сервером": "Accepted by server", "Результат неизвестен": "Outcome unknown",
     "Агент": "Agent", "Дополнительно": "More", "Раздел": "Section",

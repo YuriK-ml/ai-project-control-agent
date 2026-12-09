@@ -3,6 +3,7 @@
 import argparse
 import re
 import sys
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from dotenv import load_dotenv
 
 from src.agent.preparation import prepare_schedule_data
 from src.agent.runner import run_agent
-from src.agent.scheduler import run_due
+from src.agent.scheduler import run_due, direct_run_reservation
 
 
 def _analysis_date(value):
@@ -52,38 +53,43 @@ def main(argv=None):
             return 2
     args.date = args.date or date.today()
     try:
-        load_dotenv(project_root / ".env")
-        schedules, findings = prepare_schedule_data(project_root / "data/fixtures/planr", args.schedule, args.date)
-    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
-        print(f"Ошибка подготовки графиков ({type(error).__name__}). Проверьте идентификаторы, наличие и структуру локальных JSON.", file=sys.stderr)
-        return 2
-    if args.check:
-        print("Статус: check_ok (без LLM)")
-        print("Дата анализа: " + args.date.isoformat())
-        for schedule in schedules:
-            print(f"{schedule.name}: элементов {len(schedule.items)}, собственных {len(schedule.own_items)}, "
-                  f"отклонений {len(findings[schedule.version_id])}")
-        return 0
-    try:
-        directory = project_root / "data/analysis_runs"
-        result = run_agent(schedules, findings, args.date, analysis_request=args.request,
-                           trace_directory=directory, terminal_output=False)
-        path = directory / (result["run_id"] + ".json")
-        if not path.is_file():
-            raise OSError("Missing run JSON")
-        status = result["status"]
-        management = result.get("management_result")
-        issues = sum(len(p["issues"]) for p in management["projects"]) if management is not None else "не определено"
-        print("Статус: " + status)
-        print("Графики: " + "; ".join(s.name for s in schedules))
-        print("Дата анализа: " + args.date.isoformat())
-        print(f"Управленческих проблем: {issues}")
-        print(f"LLM-вызовов: {result['metrics']['llm_calls']}; RAG-вызовов: {result['metrics']['rag_calls']}")
-        print("Идентификатор запуска: " + result["run_id"])
-        print("JSON: " + str(path))
-        return 0 if status == "completed" else 1
-    except Exception as error:
-        print(f"Не удалось выполнить Agent Loop или сохранить JSON ({type(error).__name__}).", file=sys.stderr)
+        with nullcontext() if args.check else direct_run_reservation(project_root):
+            try:
+                load_dotenv(project_root / ".env")
+                schedules, findings = prepare_schedule_data(project_root / "data/fixtures/planr", args.schedule, args.date)
+            except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+                print(f"Ошибка подготовки графиков ({type(error).__name__}). Проверьте идентификаторы, наличие и структуру локальных JSON.", file=sys.stderr)
+                return 2
+            if args.check:
+                print("Статус: check_ok (без LLM)")
+                print("Дата анализа: " + args.date.isoformat())
+                for schedule in schedules:
+                    print(f"{schedule.name}: элементов {len(schedule.items)}, собственных {len(schedule.own_items)}, "
+                          f"отклонений {len(findings[schedule.version_id])}")
+                return 0
+            try:
+                directory = project_root / "data/analysis_runs"
+                result = run_agent(schedules, findings, args.date, analysis_request=args.request,
+                                   trace_directory=directory, terminal_output=False)
+                path = directory / (result["run_id"] + ".json")
+                if not path.is_file():
+                    raise OSError("Missing run JSON")
+                status = result["status"]
+                management = result.get("management_result")
+                issues = sum(len(p["issues"]) for p in management["projects"]) if management is not None else "не определено"
+                print("Статус: " + status)
+                print("Графики: " + "; ".join(s.name for s in schedules))
+                print("Дата анализа: " + args.date.isoformat())
+                print(f"Управленческих проблем: {issues}")
+                print(f"LLM-вызовов: {result['metrics']['llm_calls']}; RAG-вызовов: {result['metrics']['rag_calls']}")
+                print("Идентификатор запуска: " + result["run_id"])
+                print("JSON: " + str(path))
+                return 0 if status == "completed" else 1
+            except Exception as error:
+                print(f"Не удалось выполнить Agent Loop или сохранить JSON ({type(error).__name__}).", file=sys.stderr)
+                return 1
+    except (OSError, ValueError, RuntimeError) as error:
+        print(f"Запуск недоступен ({type(error).__name__}). Проверьте суточный лимит и состояние заданий.", file=sys.stderr)
         return 1
 
 

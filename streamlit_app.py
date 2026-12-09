@@ -14,7 +14,7 @@ from src.agent.letters import generate_letters, load_letters
 from src.agent.result import replace_version_ids
 from src.agent.trace import list_runs
 from src.agent.settings import load_settings
-from src.agent.scheduler import save_job, delete_job, load_state, run_due
+from src.agent.scheduler import save_job, delete_job, load_state, run_due, daily_usage, DAILY_RUN_LIMIT
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
@@ -315,6 +315,11 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
         st.error(tr("Не удалось прочитать задания. Обратитесь к администратору."))
         return
     jobs = {job["id"]: job for job in settings["jobs"]}
+    usage = daily_usage(state)
+    st.caption(tr("Использовано {used} из {limit} запусков. Осталось {remaining}",
+                  used=usage["count"], limit=DAILY_RUN_LIMIT, remaining=usage["remaining"]))
+    if usage["remaining"] == 0:
+        st.warning(tr("Суточный лимит исчерпан. Задания приостановлены; после смены суток включите их вручную."))
     if "legacy" in settings:
         st.warning(tr("Найдены прежние настройки. Они не запускаются автоматически. Проверьте их и создайте задание."))
     if "agent_job_select_next" in st.session_state:
@@ -351,7 +356,10 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
                                                             else language().lower()),
                                    format_func={"ru": "Русский", "en": "English"}.__getitem__,
                                    key="agent_job_output_language_" + suffix)
+    if usage["remaining"] == 0:
+        st.session_state["agent_job_enabled_" + suffix] = False
     enabled = st.checkbox(tr("Включено"), value=current["enabled"] if selected else False, key="agent_job_enabled_" + suffix,
+                          disabled=usage["remaining"] == 0,
                           help=tr("После сохранения включает контроль по расписанию. Снимите флажок и сохраните, чтобы приостановить."))
     st.caption(tr("Для контроля по расписанию включите задание и сохраните. Запуск сейчас использует сохранённые параметры и сегодняшнюю дату."))
     save, start, remove = st.columns(3)
@@ -367,7 +375,7 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
             except (OSError, ValueError, RuntimeError):
                 st.error(tr("Не удалось сохранить задание. Проверьте поля или повторите после завершения проверки."))
     with start:
-        if st.button(tr("Запустить сейчас"), key="agent_job_run", type="primary", disabled=selected is None,
+        if st.button(tr("Запустить сейчас"), key="agent_job_run", type="primary", disabled=selected is None or usage["remaining"] == 0,
                      help=tr("Однократно запускает агента с сохранёнными параметрами, даже для приостановленного задания. Изменения сначала сохраните.")):
             if monotonic() - st.session_state.get("agent_settings_finished", float("-inf")) < 5:
                 st.info(tr("Повторное нажатие пропущено. Дождитесь 5 секунд."))
