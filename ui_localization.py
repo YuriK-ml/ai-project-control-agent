@@ -1,0 +1,178 @@
+"""Streamlit presentation translations. Source data and saved content are never translated."""
+
+import streamlit as st
+from streamlit.runtime.scriptrunner import get_script_run_ctx
+
+
+EN = {
+    "Язык отчёта": "Report language", "Язык отчёта: ": "Report language: ",
+    "Принято сервером": "Accepted by server", "Результат неизвестен": "Outcome unknown",
+    "Агент": "Agent", "Дополнительно": "More", "Раздел": "Section",
+    "Интеллектуальный контроль исполнения проектов": "Intelligent project execution control",
+    "Отчёты": "Reports", "Графики проектов": "Project schedules", "База знаний (RAG)": "Knowledge base (RAG)",
+    "Настройка и запуск агента": "Configure and run the agent", "Задание контроля": "Control job",
+    "Новое задание": "New job", "**Параметры задания**": "**Job parameters**",
+    "Название задания": "Job name", "Периодичность контроля": "Control interval", "Графики": "Schedules",
+    "Задача для анализа (необязательно)": "Analysis request (optional)",
+    "Каждый час": "Every hour", "Каждые 3 часа": "Every 3 hours",
+    "Каждые 12 часов": "Every 12 hours", "Каждые 24 часа": "Every 24 hours",
+    "Включено": "Enabled", "Выключено": "Disabled", "Включён": "Enabled", "Выключен": "Disabled",
+    "Приостановлен": "Paused", "Создать задание": "Create job", "Сохранить задание": "Save job",
+    "Запустить сейчас": "Run now", "Удалить задание": "Delete job", "Открыть отчёт задания": "Open job report",
+    "После сохранения включает контроль по расписанию. Снимите флажок и сохраните, чтобы приостановить.":
+        "Enables scheduled control when saved. Clear the checkbox and save to pause.",
+    "Для контроля по расписанию включите задание и сохраните. Запуск сейчас использует сохранённые параметры и сегодняшнюю дату.":
+        "Enable and save the job for scheduled control. Run now uses saved parameters and today's date.",
+    "Сохраняет выбранные графики, периодичность, задачу и состояние контроля. Анализ не запускается.":
+        "Saves schedules, interval, analysis request and enabled state. Does not start analysis.",
+    "Однократно запускает агента с сохранёнными параметрами, даже для приостановленного задания. Изменения сначала сохраните.":
+        "Runs the agent once using saved parameters, even for a paused job. Save changes first.",
+    "Удаляет задание и его расписание. Сохранённые отчёты и письма остаются.":
+        "Deletes the job and its schedule. Saved reports and letters are retained.",
+    "Не удалось прочитать задания. Обратитесь к администратору.": "Could not read jobs. Contact the administrator.",
+    "Найдены прежние настройки. Они не запускаются автоматически. Проверьте их и создайте задание.":
+        "Legacy settings found. They will not run automatically. Review them and create a job.",
+    "Некоторые сохранённые графики недоступны. Проверьте выбор.": "Some saved schedules are unavailable. Review the selection.",
+    "Не удалось сохранить задание. Проверьте поля или повторите после завершения проверки.":
+        "Could not save the job. Check the fields or retry after the current check finishes.",
+    "Повторное нажатие пропущено. Дождитесь 5 секунд.": "Repeated click ignored. Wait 5 seconds.",
+    "Агент проверяет проекты...": "The agent is checking projects...",
+    "Проверка недоступна: другая проверка уже выполняется или данные недоступны.":
+        "Check unavailable: another check is running or the data is unavailable.",
+    "Не удалось удалить задание. Возможно, агент сейчас выполняет анализ.": "Could not delete the job. The agent may be running an analysis.",
+    "Ещё не запускалось": "Not run yet", "Выполняется": "Running", "Успешно": "Successful",
+    "Ошибка": "Failed", "Не завершено": "Incomplete", "Прервано": "Interrupted",
+    "Контроль: ": "Control: ", "Последний запуск: ": "Last run: ", "Следующий запуск: ": "Next run: ",
+    "Результат: ": "Result: ",
+    "Проверка не завершена успешно. Подробности доступны в отчёте, если он сохранён.":
+        "The check did not complete successfully. See the report for details, if saved.",
+    "Данные последней загруженной выгрузки могут отличаться от данных сохранённого отчёта":
+        "The latest imported data may differ from the data in a saved report",
+    "Проект": "Project", "Нет доступных графиков.": "No schedules available.",
+    "Не удалось прочитать список графиков Project Server.": "Could not read the Project Server schedule list.",
+    "Не удалось открыть график. Проверьте загруженную выгрузку.": "Could not open the schedule. Check the imported export.",
+    "Уровень": "Level", "Наименование": "Name", "Начало": "Start", "Окончание": "Finish",
+    "Прогресс, %": "Progress, %", "Статус": "Status", "Внешняя работа": "External task",
+    "Не начато": "Not started", "В работе": "In progress", "Завершено": "Completed",
+    "Элементов графика": "Schedule items", "Найдено контрольных отклонений": "Control deviations found",
+    "Контрольные проверки": "Control checks", "Контрольные отклонения не выявлены.": "No control deviations found.",
+    "График": "Schedule", "Код": "Code", "Название": "Name", "Окончание (UTC)": "Finish (UTC)",
+    "Правило": "Rule", "Дней просрочки": "Days overdue",
+    "Управленческий отчёт": "Management report", "Общие управленческие действия": "Overall management actions",
+    "Требует внимания": "Attention required", "Значимых проблем не выявлено": "No significant issues found",
+    "Недостаточно данных": "Insufficient data", "Высокий": "High", "Средний": "Medium", "Низкий": "Low",
+    " · Оценка: ": " · Assessed: ", "Приоритет: ": "Priority: ", "без кода": "no code", "Работы ": "Tasks ",
+    "Подтверждённые факты": "Confirmed facts", "Управленческая оценка": "Management assessment",
+    "Обоснование приоритета": "Priority rationale", "Неопределённость": "Uncertainty",
+    "Рекомендуемое действие": "Recommended action", " — пункт ": " — clause ",
+    "Запуск: ": "Run: ", "Дата анализа: ": "Analysis date: ", "Выполнение: ": "Execution: ",
+    "Режим: ": "Mode: ", "Ручной": "Manual", "Агентный": "Agent", "Графики: ": "Schedules: ",
+    "Задача анализа не сохранена.": "Analysis request was not saved.", "Задача анализа: ": "Analysis request: ",
+    "Стандартный анализ": "Standard analysis", "Автоматический выбор агента": "Agent's automatic choice",
+    "Режим RAG: ": "RAG mode: ", "Не сохранён": "Not saved", "не сохранён": "not saved",
+    "Фактических обращений к RAG: {count}": "Actual RAG calls: {count}",
+    "Анализ не завершён успешно. Управленческий результат отсутствует.":
+        "Analysis did not complete successfully. No management result is available.",
+    "Не удалось открыть файл архива: ": "Could not open archive file: ",
+    "Сохранённых анализов пока нет.": "No saved analyses yet.", "Отчёт": "Report",
+    "Письма по проектам": "Project letters", "Черновики для проверки, копирования и ручной отправки.":
+        "Drafts for review, copying and manual sending.", "Подготовить письма": "Prepare letters",
+    "Не удалось прочитать сохранённые письма. Файл писем и исходный анализ не изменены.":
+        "Could not read saved letters. The letters file and original analysis are unchanged.",
+    "Подготавливаются черновики писем...": "Preparing draft letters...",
+    "Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку.":
+        "Could not prepare letters. Analysis results are saved. Please try again.",
+    "Подготовлены: ": "Prepared: ", "Справочник адресатов": "Recipient directory", "ФИО": "Full name",
+    "Запись справочника": "Directory entry", "Новый адресат": "New recipient", "Сохранить адресата": "Save recipient",
+    "Не удалось сохранить адресата. Проверьте ФИО, один email и доступность файла справочника.":
+        "Could not save the recipient. Check the name, a single email address and directory file access.",
+    "Отправка недоступна. ": "Sending unavailable. ", " Просмотр и сохранение решений доступны.":
+        " Viewing and saving decisions remain available.",
+    "Черновик": "Draft", "Отложено": "Deferred", "Отклонено": "Rejected",
+    "Отправка начата; результат требует ручной проверки": "Sending started; the result requires manual verification",
+    "SMTP-сервер принял письмо; доставка получателю не подтверждена":
+        "SMTP server accepted the letter; delivery to the recipient is not confirmed",
+    "Отправка не выполнена. Можно исправить причину и повторить": "Not sent. Fix the cause and retry",
+    "Результат отправки неопределён. Требуется ручная проверка; повторная отправка заблокирована":
+        "Sending outcome unknown. Manual verification required; resending is blocked",
+    "Безопасность повторной отправки не подтверждена. Требуется ручная проверка; повтор заблокирован":
+        "Safe resending is not confirmed. Manual verification required; retry is blocked",
+    "Источник: ": "Source: ", "Состояние: ": "State: ", "Решение: ": "Decision: ",
+    "Попытка SMTP: ": "SMTP attempt: ", " · результат: ": " · result: ",
+    "Результат зафиксирован: ": "Result recorded: ", "Тип ошибки: ": "Error type: ", "Адресат: ": "Recipient: ",
+    "Тема: {subject}\n\n{body}": "Subject: {subject}\n\n{body}",
+    "Тема письма": "Subject", "Текст письма": "Letter body", "Получатель": "Recipient",
+    "Выберите адресата": "Select a recipient", "Адресат не выбран": "No recipient selected",
+    "Отложить": "Defer", "Отклонить": "Reject", "Повторить отправку": "Retry sending",
+    "Согласовать и отправить": "Approve and send",
+    "Действие не завершено. Обновите просмотр и проверьте сохранённое состояние; не повторяйте отправку при неопределённом результате.":
+        "Action not completed. Refresh and check the saved state; do not resend when the outcome is unknown.",
+    "Не удалось открыть базу знаний. Проверьте зависимости и локальный индекс.":
+        "Could not open the knowledge base. Check dependencies and the local index.",
+    "Построить индекс": "Build index", "Индексируются нормативные документы...": "Indexing regulatory documents...",
+    "Индекс построен. Документов: {documents}, фрагментов: {chunks}.": "Index built. Documents: {documents}, chunks: {chunks}.",
+    "Индексация не выполнена. Проверьте DOCX, зависимости и доступ к OpenAI.":
+        "Indexing failed. Check DOCX files, dependencies and OpenAI access.",
+    "Индекс: {availability}. Фрагментов: {chunks}.": "Index: {availability}. Chunks: {chunks}.",
+    "доступен": "available", "отсутствует или пуст": "missing or empty",
+    "Запрос к нормативным документам": "Search regulatory documents", "Найти в документах": "Search documents",
+    "Поиск нормативных фрагментов...": "Searching regulatory excerpts...", "Фрагменты не найдены.": "No excerpts found.",
+    "Поиск недоступен. Проверьте локальный индекс и доступ к OpenAI.": "Search unavailable. Check the local index and OpenAI access.",
+    "Не указано": "Not specified", "Время недоступно": "Time unavailable",
+    "Введите запрос для поиска.": "Enter a search query.",
+    "Число результатов должно быть положительным.": "The result count must be positive.",
+    "Индекс отсутствует. Нажмите «Построить индекс».": "Index missing. Click Build index.",
+    "Индекс пуст. Нажмите «Построить индекс».": "Index empty. Click Build index.",
+    "Модель embeddings изменилась. Перестройте индекс.": "The embedding model has changed. Rebuild the index.",
+    "Не удалось прочитать почтовые данные. Проверьте сохранённые файлы.": "Could not read mail data. Check the saved files.",
+    "Не удалось прочитать справочник адресатов.": "Could not read the recipient directory.",
+    "Для отправки заполните SMTP_HOST, SMTP_USER, SMTP_PASSWORD и SMTP_FROM в .env.":
+        "To send mail, set SMTP_HOST, SMTP_USER, SMTP_PASSWORD and SMTP_FROM in .env.",
+    "SMTP_PORT должен быть числом от 1 до 65535.": "SMTP_PORT must be a number from 1 to 65535.",
+    "Некорректный SMTP_HOST.": "Invalid SMTP_HOST.",
+    "Некорректная временная отметка решения.": "Invalid decision timestamp.",
+    "Письма не соответствуют завершённому анализу.": "Letters do not match a completed analysis.",
+    "Некорректная принадлежность черновика графику.": "Invalid draft schedule reference.",
+    "Некорректный черновик.": "Invalid draft.",
+    "Нужен один черновик для каждого графика анализа.": "One draft is required for each analysed schedule.",
+    "Файл решений повреждён или не соответствует письмам. Отправка заблокирована.":
+        "The decisions file is corrupt or does not match the letters. Sending is blocked.",
+    "Письмо не найдено в данном анализе.": "Letter not found in this analysis.",
+    "Это письмо уже обработано. Повторная отправка и изменение решения недоступны.":
+        "This letter has already been processed. Resending and decision changes are unavailable.",
+    "Тема должна быть одной строкой, текст письма — строкой.": "The subject must be a single line and the letter body must be text.",
+    "Выбранный адресат не найден в справочнике.": "The selected recipient was not found in the directory.",
+    "Используйте явное согласование для отправки.": "Explicit approval is required to send.",
+    "Для отправки выберите адресата, заполните тему и текст.": "Select a recipient and fill in the subject and body to send.",
+    "Укажите один корректный email без имени, CC или BCC.": "Enter one valid email address without a name, CC or BCC.",
+    "Некорректный справочник адресатов.": "Invalid recipient directory.",
+    "Некорректная запись справочника.": "Invalid directory entry.",
+    "Некорректный или повторяющийся ID адресата.": "Invalid or duplicate recipient ID.",
+    "Заполните ФИО адресата одной строкой.": "Enter the recipient's full name on one line.",
+    "Заполните email адресата.": "Enter the recipient's email address.", "Адресат не найден.": "Recipient not found.",
+    "Некорректный идентификатор анализа.": "Invalid analysis identifier.",
+    "Не удалось прочитать локальный JSON почтовых данных.": "Could not read the local mail data JSON.",
+    "Почтовые данные сейчас изменяются другим запросом. Повторите просмотр позже.":
+        "Mail data is being updated by another request. Try viewing it again later.",
+    "Заполните тему письма одной строкой.": "Enter the subject on one line.", "Заполните текст письма.": "Enter the letter body.",
+}
+
+# RU is the base language; keeping the same keys makes missing translations testable.
+TRANSLATIONS = {"RU": {key: key for key in EN}, "EN": EN}
+
+
+def language():
+    # Pure presentation tests and imports outside Streamlit use the base language.
+    return st.session_state.get("ui_language", "RU") if get_script_run_ctx(suppress_warning=True) else "RU"
+
+
+def tr(text, **values):
+    translated = TRANSLATIONS.get(language(), TRANSLATIONS["RU"]).get(text, text)
+    return translated.format(**values) if values else translated
+
+
+def display_time(value):
+    from src.presentation import format_moscow_time
+
+    text = format_moscow_time(value)
+    return tr(text).replace(" МСК", " MSK") if language() == "EN" else text

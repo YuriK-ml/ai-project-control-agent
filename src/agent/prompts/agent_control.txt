@@ -91,7 +91,9 @@ High requires primary management attention; medium calls for a significant plann
 or decision; low denotes less urgent monitoring. Consider confirmed circumstances,
 control-event significance, reliable dependencies and data uncertainty.
 Use schedule names in analytical prose and exact IDs/codes only in structured references.
-Write user-facing text in Russian. Do not invent causes, approved baselines or dependencies.
+Write textual fields of the management result in the language specified by the runtime
+output_language instruction; default to Russian if it is absent.
+Do not invent causes, approved baselines or dependencies.
 
 CANONICAL EVIDENCE AND RELATED WORK
 source_system is provenance metadata, never a choice of dependency analysis algorithm.

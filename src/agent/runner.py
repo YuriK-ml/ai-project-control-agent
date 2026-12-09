@@ -26,7 +26,10 @@ def run_agent(
     trace_directory: Optional[Path] = None,
     terminal_output: bool = True,
     analysis_request: Optional[str] = None,
+    output_language: str = "ru",
 ) -> dict:
+    if output_language not in ("ru", "en"):
+        raise ValueError("Unsupported output language")
     directory = (
         Path(trace_directory) if trace_directory is not None
         else Path(__file__).resolve().parents[2] / "data/analysis_runs"
@@ -35,13 +38,23 @@ def run_agent(
         as_of_date, len(schedules),
         sum(len(findings.get(schedule.version_id, [])) for schedule in schedules),
         directory, terminal_output, analysis_request=analysis_request,
-        schedules=schedules, findings=findings, model=MODEL,
+        schedules=schedules, findings=findings, model=MODEL, output_language=output_language,
     )
     status, management_result = "failed", None
     step = 0
     try:
         context = build_context(schedules, findings, as_of_date, analysis_request=analysis_request)
         prompt = (Path(__file__).parent / "prompts/agent_control.txt").read_text(encoding="utf-8")
+        prompt += (
+            "\n\nЯЗЫК КОНЕЧНОГО РЕЗУЛЬТАТА: "
+            + ("английский (English)." if output_language == "en" else "русский.")
+            + " Непосредственно формируй на этом языке summary, overall_actions, оценки проектов, "
+            "заголовки и описания проблем, изложение фактов, обоснования приоритетов, риски, рекомендации "
+            "и управленческие действия. Сохраняй без перевода исходные названия проектов и работ "
+            "(в том числе внутри фактов), идентификаторы, WBS, коды, названия нормативных документов "
+            "и обозначения пунктов. Не переводи пользовательскую задачу, данные графиков и RAG-фрагменты. "
+            "Не меняй JSON-поля и значения перечислений."
+        )
         api_key = os.environ.get("OPENAI_API_KEY")
         if not api_key:
             raise ValueError("OPENAI_API_KEY is not set")

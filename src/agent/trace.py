@@ -40,10 +40,14 @@ def _safe_value(value):
     return value
 
 
-def new_run(mode, schedules, findings, as_of_date, model, *, analysis_request=None, rag_mode=None):
+def new_run(mode, schedules, findings, as_of_date, model, *, analysis_request=None, rag_mode=None,
+            output_language="ru"):
+    if output_language not in ("ru", "en"):
+        raise ValueError("Invalid output language")
     return {
         "run_id": str(uuid4()), "mode": mode, "analysis_date": as_of_date.isoformat(),
         "analysis_request": analysis_request if analysis_request is not None else "",
+        "output_language": output_language,
         "rag_mode": rag_mode if rag_mode is not None else ("auto" if mode == "agent" else "disabled"),
         "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
         "status": "running", "projects": [
@@ -107,8 +111,10 @@ def load_run(path: Path) -> dict:
         expected = {"run_id", "mode", "analysis_date", "started_at", "finished_at", "status",
                     "projects", "management_result", "control_findings", "metrics",
                     "technical_events", "semantic_events"}
-        if not isinstance(data, dict) or not expected <= set(data) or set(data) - expected - {"analysis_request", "rag_mode"}:
+        if not isinstance(data, dict) or not expected <= set(data) or set(data) - expected - {"analysis_request", "rag_mode", "output_language"}:
             raise ValueError("Unsupported archive format")
+        if data.get("output_language", "ru") not in ("ru", "en"):
+            raise ValueError("Invalid output language")
         if "analysis_request" in data and not isinstance(data["analysis_request"], str):
             raise ValueError("Invalid analysis request")
         if "rag_mode" in data and data["rag_mode"] not in (
@@ -217,7 +223,7 @@ class RunTrace:
         self, as_of_date: date, schedule_count: int, finding_count: int,
         directory: Path, terminal_output: bool,
         analysis_request: Optional[str] = None,
-        schedules=(), findings=None, model=None,
+        schedules=(), findings=None, model=None, output_language="ru",
     ):
         self.directory = Path(directory)
         self.data = {
@@ -231,7 +237,7 @@ class RunTrace:
             "status": "running",
         }
         self.inputs = new_run("agent", schedules, findings or {}, as_of_date, model,
-                              analysis_request=analysis_request, rag_mode="auto")
+                              analysis_request=analysis_request, rag_mode="auto", output_language=output_language)
         self.inputs.update({key: self.data[key] for key in ("run_id", "started_at")})
         self.logger = logging.Logger("project_agent_run", level=logging.INFO)
         self.logger.propagate = False

@@ -1,0 +1,157 @@
+import ast
+import json
+import re
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from streamlit.testing.v1 import AppTest
+
+import streamlit_app as ui
+import ui_localization as locale
+import test_agent_settings as settings_fixture
+import test_mail_ui as mail_fixture
+from src.agent.scheduler import save_job
+from src.mail.recipients import save_recipient
+
+
+class AgentLocalizationTest(unittest.TestCase):
+    setUp = settings_fixture.AgentSettingsInterfaceTest.setUp
+
+    def app(self):
+        app = AppTest.from_string("import streamlit_app as ui\nui.main()").run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        return app
+
+    def test_roundtrip_keeps_selected_job_form_and_saved_settings_without_actions(self):
+        save_job(self.root, name="Первое задание", schedules=self.keys, interval_hours=3,
+                         analysis_request="Сохранённая задача", enabled=False)
+        second = save_job(self.root, name="Второе задание", schedules=self.keys[:1], interval_hours=12,
+                          analysis_request="Другая задача", enabled=False)
+        files = {path: path.read_bytes() for path in self.root.rglob("*.json")}
+        app = self.app()
+        self.assertEqual(app.selectbox(key="ui_language").value, "RU")
+        app.selectbox(key="agent_job_select").set_value(second).run(timeout=20)
+        app.text_area(key="agent_job_request_" + second).set_value("Несохранённый текст")
+        app.text_input(key="agent_job_name_" + second).set_value("Изменённое название")
+        app.selectbox(key="agent_job_interval_" + second).set_value(1)
+        app.checkbox(key="agent_job_enabled_" + second).set_value(True)
+        app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        self.assertEqual(app.radio[0].options, ["Agent", "More"])
+        self.assertEqual(app.selectbox(key="agent_job_select").value, second)
+        self.assertIn("Первое задание · Every 3 hours · Disabled", app.selectbox(key="agent_job_select").options)
+        self.assertEqual(app.text_area(key="agent_job_request_" + second).value, "Несохранённый текст")
+        self.assertEqual(app.text_input(key="agent_job_name_" + second).value, "Изменённое название")
+        self.assertEqual(app.selectbox(key="agent_job_interval_" + second).value, 1)
+        self.assertTrue(app.checkbox(key="agent_job_enabled_" + second).value)
+        self.assertEqual(app.button(key="agent_job_run").label, "Run now")
+        self.assertTrue(app.button(key="agent_job_run").help.isascii())
+        for collection in (app.button, app.selectbox, app.multiselect, app.text_input, app.text_area, app.checkbox, app.radio):
+            for widget in collection:
+                self.assertFalse(re.search("[А-Яа-яЁё]", widget.label), widget.label)
+        app.run(timeout=20)
+        self.assertEqual(app.selectbox(key="ui_language").value, "EN")
+        app.selectbox(key="ui_language").set_value("RU").run(timeout=20)
+        self.assertEqual(app.button(key="agent_job_run").label, "Запустить сейчас")
+        self.assertEqual(app.selectbox(key="agent_job_select").value, second)
+        self.assertEqual(app.text_area(key="agent_job_request_" + second).value, "Несохранённый текст")
+        for path, before in files.items():
+            self.assertEqual(path.read_bytes(), before)
+        self.api.assert_not_called()
+        self.rag.assert_not_called()
+        self.generate.assert_not_called()
+
+    def test_english_navigation_viewer_and_job_actions_use_existing_ids(self):
+        app = self.app()
+        app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
+        app.text_input(key="agent_job_name_new").set_value("Test job")
+        app.multiselect(key="agent_job_schedules_new").set_value(self.keys).run(timeout=20)
+        app.button(key="agent_job_save").click().run(timeout=20)
+        job_id = app.selectbox(key="agent_job_select").value
+        self.assertTrue(job_id)
+        app.radio(key="main_section").set_value("Дополнительно").run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        self.assertEqual([tab.label for tab in app.tabs], ["Reports", "Project schedules", "Knowledge base (RAG)"])
+        self.assertEqual(app.selectbox(key="ui_language").value, "EN")
+        self.assertEqual(app.selectbox(key="schedule_viewer_project").options, ["Project 1", "Project 2"])
+        config = json.loads(app.dataframe[0].proto.columns)
+        self.assertEqual(config["Наименование"]["label"], "Name")
+        self.assertEqual(config["Прогресс, %"]["type_config"]["format"], "%.0f")
+        app.selectbox(key="schedule_viewer_project").set_value(self.keys[1]).run(timeout=20)
+        self.assertEqual(app.dataframe[0].value.iloc[0]["Наименование"], "Work 2")
+        app.radio(key="main_section").set_value("Агент").run(timeout=20)
+        app.selectbox(key="agent_job_select").set_value(job_id).run(timeout=20)
+        with patch.object(ui, "run_due") as run:
+            app.button(key="agent_job_run").click().run(timeout=20)
+            run.assert_called_once_with(self.root, job_id=job_id)
+        app.button(key="agent_job_save").click().run(timeout=20)
+        app.button(key="agent_job_delete").click().run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        self.assertIsNone(app.selectbox(key="agent_job_select").value)
+        self.api.assert_not_called()
+
+
+class MailLocalizationTest(unittest.TestCase):
+    setUp = mail_fixture.MailInterfaceTest.setUp
+
+    def test_report_and_letter_content_is_untouched_and_decisions_work_in_english(self):
+        recipient = save_recipient("Адресат", "recipient@example.test", path=self.book)
+        code = 'import streamlit as st\nst.selectbox("RU / EN", ("RU", "EN"), key="ui_language")\n' + self.code
+        app = AppTest.from_string(code).run(timeout=20)
+        app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        self.assertIn("Management report", [h.value for h in app.header])
+        self.assertTrue(any(m.value == self.run["management_result"]["summary"] for m in app.markdown))
+        subject_key = next(w.key for w in app.text_input if w.key.startswith("mail_subject_") and w.key.endswith("v1"))
+        body_key = next(w.key for w in app.text_area if w.key.endswith("v1"))
+        recipient_key = next(w.key for w in app.selectbox if w.key.startswith("mail_recipient_") and w.key.endswith("v1"))
+        defer_key = next(w.key for w in app.button if w.key.startswith("mail_defer_") and w.key.endswith("v1"))
+        self.assertEqual(app.text_input(key=subject_key).value, "Исходная тема")
+        self.assertEqual(app.text_area(key=body_key).label, "Letter body")
+        app.text_input(key=subject_key).set_value("Правка пользователя")
+        app.selectbox(key=recipient_key).set_value(recipient["id"])
+        app.selectbox(key="ui_language").set_value("RU").run(timeout=20)
+        self.assertEqual(app.text_input(key=subject_key).value, "Правка пользователя")
+        self.assertEqual(app.selectbox(key=recipient_key).value, recipient["id"])
+        app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
+        app.button(key=defer_key).click().run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        self.assertTrue(any(t.value == "State: Deferred" for t in app.text))
+        for path, before in self.source_bytes.items():
+            self.assertEqual(path.read_bytes(), before)
+        self.smtp.assert_not_called()
+        self.openai.assert_not_called()
+        self.generate.assert_not_called()
+
+
+class TranslationCoverageTest(unittest.TestCase):
+    def test_every_static_translation_key_has_an_english_value(self):
+        path = Path(ui.__file__)
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "tr":
+                if node.args and isinstance(node.args[0], ast.Constant):
+                    key = node.args[0].value
+                    self.assertIn(key, locale.EN, (node.lineno, key))
+        for key, value in locale.EN.items():
+            self.assertFalse(re.search("[А-Яа-яЁё]", value), key)
+            self.assertEqual(set(re.findall(r"\{\w+\}", key)), set(re.findall(r"\{\w+\}", value)))
+
+    def test_rag_labels_errors_and_results_are_separate(self):
+        code = 'import streamlit as st\nfrom pathlib import Path\nimport streamlit_app as ui\nst.session_state["ui_language"]="EN"\nui.render_knowledge_base(Path("unused"))'
+        with patch("src.rag.index.VectorIndex") as factory, patch("src.rag.search.search") as search:
+            factory.return_value.stats.return_value = {"available": True, "chunks": 3, "documents": 1}
+            search.return_value = [{"source": "Регламент.docx", "text": "Исходный нормативный фрагмент"}]
+            app = AppTest.from_string(code).run(timeout=20)
+            search.assert_not_called()
+            app.text_input(key="rag_query").set_value("Запрос пользователя")
+            app.button(key="rag_search").click().run(timeout=20)
+            search.assert_called_once_with(factory.return_value, "Запрос пользователя")
+            self.assertIn("Исходный нормативный фрагмент", [t.value for t in app.text])
+            self.assertIn("Регламент.docx", [t.value for t in app.caption])
+            self.assertEqual(app.button(key="rag_build").label, "Build index")
+            search.side_effect = ValueError("Введите запрос для поиска.")
+            app.button(key="rag_search").click().run(timeout=20)
+            self.assertEqual(app.info[0].value, "Enter a search query.")
+            self.assertFalse(app.exception, app.exception)

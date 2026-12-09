@@ -62,7 +62,8 @@ def _sync(jobs, state, now):
             entry["next_run_at"] = (now + timedelta(hours=job["interval_hours"])).isoformat() if job["enabled"] else None
 
 
-def save_job(root: Path, *, name, schedules, interval_hours, analysis_request="", enabled=False, job_id=None):
+def save_job(root: Path, *, name, schedules, interval_hours, analysis_request="", enabled=False, job_id=None,
+             output_language="ru"):
     root = Path(root)
     with settings_lock(root):
         settings = load_settings(root / "data/agent_settings.json")
@@ -70,7 +71,8 @@ def save_job(root: Path, *, name, schedules, interval_hours, analysis_request=""
         if job_id is not None and job_id not in {job["id"] for job in jobs}:
             raise ValueError("Задание не найдено.")
         job = {"id": job_id or str(uuid4()), "name": name, "schedules": list(schedules),
-               "interval_hours": interval_hours, "analysis_request": analysis_request, "enabled": enabled}
+               "interval_hours": interval_hours, "analysis_request": analysis_request, "enabled": enabled,
+               "output_language": output_language}
         updated = [job if old["id"] == job["id"] else old for old in jobs] if job_id else jobs + [job]
         state = load_state(root)
         # Validate before touching state or configuration.
@@ -124,6 +126,7 @@ def run_due(root: Path, *, job_id=None) -> list[dict]:
                 day = date.today()
                 schedules, findings = prepare_schedule_data(root / "data/fixtures/planr", job["schedules"], day)
                 result = run_agent(schedules, findings, day, analysis_request=job["analysis_request"],
+                                   output_language=job.get("output_language", "ru"),
                                    trace_directory=root / "data/analysis_runs", terminal_output=False)
                 run_id = result["run_id"]
                 if str(UUID(run_id)) != run_id or not (root / "data/analysis_runs" / (run_id + ".json")).is_file():

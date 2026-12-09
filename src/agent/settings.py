@@ -27,6 +27,8 @@ def _validate(settings):
     if type(settings["interval_hours"]) is not int or settings["interval_hours"] not in (1, 3, 12, 24):
         raise ValueError("Допустимая периодичность: 1, 3, 12 или 24 часа.")
     request = settings.get("analysis_request", "")
+    if settings.get("output_language", "ru") not in ("ru", "en"):
+        raise ValueError("Допустимый язык отчёта: ru или en.")
     if not isinstance(request, str) or len(request) > 2000:
         raise ValueError("Задача анализа должна содержать не более 2000 символов.")
 

@@ -18,11 +18,11 @@ from src.agent.scheduler import save_job, delete_job, load_state, run_due
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
-from src.presentation import format_moscow_time
+from ui_localization import tr, language, display_time as format_moscow_time
 
 
 def render_knowledge_base(project_root: Path) -> None:
-    with st.expander("База знаний (RAG)"):
+    with st.expander(tr("База знаний (RAG)")):
         try:
             from src.rag.index import VectorIndex
             from src.rag.search import search
@@ -30,44 +30,44 @@ def render_knowledge_base(project_root: Path) -> None:
             index = VectorIndex(project_root / "data/chroma_db")
             stats = index.stats()
         except Exception:
-            st.error("Не удалось открыть базу знаний. Проверьте зависимости и локальный индекс.")
+            st.error(tr("Не удалось открыть базу знаний. Проверьте зависимости и локальный индекс."))
             return
-        if st.button("Построить индекс", key="rag_build"):
+        if st.button(tr("Построить индекс"), key="rag_build"):
             try:
-                with st.spinner("Индексируются нормативные документы..."):
+                with st.spinner(tr("Индексируются нормативные документы...")):
                     stats = index.build(project_root / "data/documents")
                 st.success(
-                    f"Индекс построен. Документов: {stats['documents']}, "
-                    f"фрагментов: {stats['chunks']}."
+                    tr("Индекс построен. Документов: {documents}, фрагментов: {chunks}.",
+                       documents=stats["documents"], chunks=stats["chunks"])
                 )
             except Exception:
-                st.error("Индексация не выполнена. Проверьте DOCX, зависимости и доступ к OpenAI.")
+                st.error(tr("Индексация не выполнена. Проверьте DOCX, зависимости и доступ к OpenAI."))
         st.caption(
-            f"Индекс: {'доступен' if stats['available'] else 'отсутствует или пуст'}. "
-            f"Фрагментов: {stats['chunks']}."
+            tr("Индекс: {availability}. Фрагментов: {chunks}.",
+               availability=tr("доступен" if stats["available"] else "отсутствует или пуст"), chunks=stats["chunks"])
         )
-        query = st.text_input("Запрос к нормативным документам", key="rag_query")
-        if st.button("Найти в документах", key="rag_search"):
+        query = st.text_input(tr("Запрос к нормативным документам"), key="rag_query")
+        if st.button(tr("Найти в документах"), key="rag_search"):
             try:
-                with st.spinner("Поиск нормативных фрагментов..."):
+                with st.spinner(tr("Поиск нормативных фрагментов...")):
                     results = search(index, query)
                 if not results:
-                    st.info("Фрагменты не найдены.")
+                    st.info(tr("Фрагменты не найдены."))
                 for result in results:
                     st.caption(result["source"])
                     st.text(result["text"])
             except ValueError as error:
-                st.info(str(error))
+                st.info(tr(str(error)))
             except Exception:
-                st.error("Поиск недоступен. Проверьте локальный индекс и доступ к OpenAI.")
+                st.error(tr("Поиск недоступен. Проверьте локальный индекс и доступ к OpenAI."))
 
 
 def render_control_results(schedules, findings) -> None:
     left, right = st.columns(2)
-    left.metric("Элементов графика", sum(len(schedule.own_items) for schedule in schedules))
-    right.metric("Найдено контрольных отклонений", sum(map(len, findings.values())))
+    left.metric(tr("Элементов графика"), sum(len(schedule.own_items) for schedule in schedules))
+    right.metric(tr("Найдено контрольных отклонений"), sum(map(len, findings.values())))
 
-    st.header("Контрольные проверки")
+    st.header(tr("Контрольные проверки"))
     if any(findings.values()):
         for schedule in schedules:
             if not findings[schedule.version_id]:
@@ -89,88 +89,90 @@ def render_control_results(schedules, findings) -> None:
                     for finding in findings[schedule.version_id]
                 ],
                 hide_index=True,
-                column_config={"График": None},
+                column_config={"График": None, **{key: tr(key) for key in
+                               ("Код", "Название", "Окончание (UTC)", "Прогресс, %", "Статус", "Правило", "Дней просрочки")}},
             )
     else:
-        st.info("Контрольные отклонения не выявлены.")
+        st.info(tr("Контрольные отклонения не выявлены."))
 
 
 def render_management_result(result: dict) -> None:
     """Saved report presentation, including historical manual results."""
     projects = result["projects"]
-    st.header("Управленческий отчёт")
+    st.header(tr("Управленческий отчёт"))
     st.markdown(replace_version_ids(result["summary"], projects))
     if result["overall_actions"]:
-        st.subheader("Общие управленческие действия")
+        st.subheader(tr("Общие управленческие действия"))
         for action in result["overall_actions"]:
             st.markdown(replace_version_ids(action, projects))
-    statuses = {"attention_required": "Требует внимания", "no_significant_issues": "Значимых проблем не выявлено",
-                "insufficient_data": "Недостаточно данных"}
-    priorities = {"high": "Высокий", "medium": "Средний", "low": "Низкий"}
+    statuses = {"attention_required": tr("Требует внимания"), "no_significant_issues": tr("Значимых проблем не выявлено"),
+                "insufficient_data": tr("Недостаточно данных")}
+    priorities = {"high": tr("Высокий"), "medium": tr("Средний"), "low": tr("Низкий")}
     for project in projects:
         st.subheader(project["name"])
-        st.caption(statuses[project["status"]] + " · Оценка: " + format_moscow_time(project.get("assessed_at")))
+        st.caption(statuses[project["status"]] + tr(" · Оценка: ") + format_moscow_time(project.get("assessed_at")))
         st.markdown(replace_version_ids(project["assessment"], projects))
         for issue in sorted(project["issues"], key=lambda issue: list(priorities).index(issue["priority"])):
             st.subheader(issue["title"])
-            st.caption("Приоритет: " + priorities[issue["priority"]])
-            codes = list(dict.fromkeys(r["code"] or "без кода" for r in issue["references"] if r["item_id"] is not None))
+            st.caption(tr("Приоритет: ") + priorities[issue["priority"]])
+            codes = list(dict.fromkeys(r["code"] or tr("без кода") for r in issue["references"] if r["item_id"] is not None))
             if codes:
-                st.caption("Работы " + ", ".join(codes))
-            st.text("Подтверждённые факты")
+                st.caption(tr("Работы ") + ", ".join(codes))
+            st.text(tr("Подтверждённые факты"))
             for fact in issue["facts"]:
                 st.markdown(replace_version_ids(fact, projects))
-            for label, field in (("Управленческая оценка", "management_assessment"),
-                                 ("Обоснование приоритета", "priority_reason"),
-                                 ("Неопределённость", "uncertainty"),
-                                 ("Рекомендуемое действие", "recommended_action")):
+            for label, field in ((tr("Управленческая оценка"), "management_assessment"),
+                                 (tr("Обоснование приоритета"), "priority_reason"),
+                                 (tr("Неопределённость"), "uncertainty"),
+                                 (tr("Рекомендуемое действие"), "recommended_action")):
                 if issue[field]:
                     st.text(label)
                     st.markdown(replace_version_ids(issue[field], projects))
             for source in issue["normative_sources"]:
-                st.caption(source["source"] + (" — пункт " + source["clause"] if source["clause"] else ""))
+                st.caption(source["source"] + (tr(" — пункт ") + source["clause"] if source["clause"] else ""))
 
 
 def render_analysis_run(run: dict) -> None:
-    st.caption("Запуск: " + run["run_id"])
-    st.text("Дата анализа: " + run["analysis_date"])
-    st.text("Выполнение: " + format_moscow_time(run.get("started_at")) + " — " + format_moscow_time(run.get("finished_at")))
-    st.text("Режим: " + ("Ручной" if run["mode"] == "manual" else "Агентный"))
-    st.text("Графики: " + "; ".join(p["name"] for p in run["projects"]))
+    st.caption(tr("Запуск: ") + run["run_id"])
+    st.text(tr("Дата анализа: ") + run["analysis_date"])
+    st.text(tr("Язык отчёта: ") + ("English" if run.get("output_language", "ru") == "en" else "Русский"))
+    st.text(tr("Выполнение: ") + format_moscow_time(run.get("started_at")) + " — " + format_moscow_time(run.get("finished_at")))
+    st.text(tr("Режим: ") + (tr("Ручной") if run["mode"] == "manual" else tr("Агентный")))
+    st.text(tr("Графики: ") + "; ".join(p["name"] for p in run["projects"]))
     if "analysis_request" not in run:
-        st.text("Задача анализа не сохранена.")
+        st.text(tr("Задача анализа не сохранена."))
     elif run["analysis_request"].strip():
-        st.text("Задача анализа: " + run["analysis_request"])
+        st.text(tr("Задача анализа: ") + run["analysis_request"])
     else:
-        st.text("Стандартный анализ")
-    rag_modes = {"enabled": "Включён", "disabled": "Выключен", "auto": "Автоматический выбор агента"}
-    st.text("Режим RAG: " + rag_modes.get(run.get("rag_mode"), "Не сохранён"))
-    st.caption(f"Фактических обращений к RAG: {run['metrics']['rag_calls']}")
+        st.text(tr("Стандартный анализ"))
+    rag_modes = {"enabled": tr("Включён"), "disabled": tr("Выключен"), "auto": tr("Автоматический выбор агента")}
+    st.text(tr("Режим RAG: ") + rag_modes.get(run.get("rag_mode"), tr("Не сохранён")))
+    st.caption(tr("Фактических обращений к RAG: {count}", count=run["metrics"]["rag_calls"]))
     if run["status"] != "completed":
-        st.warning("Анализ не завершён успешно. Управленческий результат отсутствует.")
+        st.warning(tr("Анализ не завершён успешно. Управленческий результат отсутствует."))
         return
     render_management_result(run["management_result"])
     render_letters(run)
 
 
 def render_letters(run: dict) -> None:
-    st.header("Письма по проектам")
-    st.caption("Черновики для проверки, копирования и ручной отправки.")
+    st.header(tr("Письма по проектам"))
+    st.caption(tr("Черновики для проверки, копирования и ручной отправки."))
     try:
         saved = load_letters(run)
     except Exception:
-        st.error("Не удалось прочитать сохранённые письма. Файл писем и исходный анализ не изменены.")
+        st.error(tr("Не удалось прочитать сохранённые письма. Файл писем и исходный анализ не изменены."))
         return
-    if saved is None and st.button("Подготовить письма", key="letters_" + run["run_id"]):
+    if saved is None and st.button(tr("Подготовить письма"), key="letters_" + run["run_id"]):
         try:
-            with st.spinner("Подготавливаются черновики писем..."):
+            with st.spinner(tr("Подготавливаются черновики писем...")):
                 saved = generate_letters(run)
             st.rerun()
         except Exception:
-            st.error("Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку.")
+            st.error(tr("Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку."))
             return
     if saved is not None:
-        st.caption("Подготовлены: " + format_moscow_time(saved.get("prepared_at")))
+        st.caption(tr("Подготовлены: ") + format_moscow_time(saved.get("prepared_at")))
         render_letter_actions(run, saved)
 
 
@@ -178,24 +180,24 @@ def render_recipient_directory():
     try:
         recipients = load_recipients()
     except ValueError as error:
-        st.error(str(error))
+        st.error(tr(str(error)))
         return []
-    with st.expander("Справочник адресатов", expanded=False):
+    with st.expander(tr("Справочник адресатов"), expanded=False):
         if recipients:
-            st.dataframe([{"ФИО": r["name"], "Email": r["email"]} for r in recipients], hide_index=True)
+            st.dataframe([{"ФИО": r["name"], "Email": r["email"]} for r in recipients], hide_index=True, column_config={"ФИО": tr("ФИО")})
         by_id = {r["id"]: r for r in recipients}
-        selected = st.selectbox("Запись справочника", [None] + list(by_id), key="mail_directory_edit",
-                                format_func=lambda key: "Новый адресат" if key is None else by_id[key]["name"])
+        selected = st.selectbox(tr("Запись справочника"), [None] + list(by_id), key="mail_directory_edit",
+                                format_func=lambda key, empty=tr("Новый адресат"): empty if key is None else by_id[key]["name"])
         current = by_id.get(selected, {"name": "", "email": ""})
         suffix = selected or "new"
-        name = st.text_input("ФИО", value=current["name"], key="mail_directory_name_" + suffix)
+        name = st.text_input(tr("ФИО"), value=current["name"], key="mail_directory_name_" + suffix)
         email = st.text_input("Email", value=current["email"], key="mail_directory_email_" + suffix)
-        if st.button("Сохранить адресата", key="mail_directory_save"):
+        if st.button(tr("Сохранить адресата"), key="mail_directory_save"):
             try:
                 save_recipient(name, email, recipient_id=selected)
                 st.rerun()
             except (ValueError, RuntimeError, OSError):
-                st.error("Не удалось сохранить адресата. Проверьте ФИО, один email и доступность файла справочника.")
+                st.error(tr("Не удалось сохранить адресата. Проверьте ФИО, один email и доступность файла справочника."))
     return recipients
 
 
@@ -203,7 +205,7 @@ def render_letter_actions(run, drafts):
     try:
         actions = load_actions(run, drafts)
     except (ValueError, RuntimeError, OSError) as error:
-        st.error(str(error))
+        st.error(tr(str(error)))
         return
     recipients = render_recipient_directory()
     by_id = {r["id"]: r for r in recipients}
@@ -212,53 +214,53 @@ def render_letter_actions(run, drafts):
         smtp_ready = True
     except ValueError as error:
         smtp_ready = False
-        st.info("Отправка недоступна. " + str(error) + " Просмотр и сохранение решений доступны.")
+        st.info(tr("Отправка недоступна. ") + tr(str(error)) + tr(" Просмотр и сохранение решений доступны."))
     sources = {p["version_id"]: p.get("source_system") for p in run["projects"]}
     names = {l["version_id"]: l["name"] for l in drafts["letters"]}
-    labels = {"draft": "Черновик", "deferred": "Отложено", "rejected": "Отклонено",
-              "sending": "Отправка начата; результат требует ручной проверки",
-              "sent": "SMTP-сервер принял письмо; доставка получателю не подтверждена",
-              "send_failed": "Отправка не выполнена. Можно исправить причину и повторить",
-              "send_unknown": "Результат отправки неопределён. Требуется ручная проверка; повторная отправка заблокирована"}
+    labels = {"draft": tr("Черновик"), "deferred": tr("Отложено"), "rejected": tr("Отклонено"),
+              "sending": tr("Отправка начата; результат требует ручной проверки"),
+              "sent": tr("SMTP-сервер принял письмо; доставка получателю не подтверждена"),
+              "send_failed": tr("Отправка не выполнена. Можно исправить причину и повторить"),
+              "send_unknown": tr("Результат отправки неопределён. Требуется ручная проверка; повторная отправка заблокирована")}
     for letter in actions["letters"]:
         version = letter["version_id"]
         key = run["run_id"] + "_" + version
         st.subheader(names[version])
-        st.caption("Источник: " + {"planr": "PLAN-R", "project_server": "Microsoft Project Server"}.get(sources[version], "не сохранён"))
+        st.caption(tr("Источник: ") + {"planr": "PLAN-R", "project_server": "Microsoft Project Server"}.get(sources[version], tr("не сохранён")))
         editable = is_editable(letter)
         status = labels[letter["state"]]
         if letter["state"] == "send_failed" and not editable:
-            status = "Безопасность повторной отправки не подтверждена. Требуется ручная проверка; повтор заблокирован"
-        st.text("Состояние: " + status)
+            status = tr("Безопасность повторной отправки не подтверждена. Требуется ручная проверка; повтор заблокирован")
+        st.text(tr("Состояние: ") + status)
         if letter["decided_at"]:
-            st.caption("Решение: " + format_moscow_time(letter["decided_at"]))
+            st.caption(tr("Решение: ") + format_moscow_time(letter["decided_at"]))
         attempts = letter.get("previous_attempts", []) + ([letter["send_attempt"]] if letter["send_attempt"] else [])
         for attempt in attempts:
-            st.caption("Попытка SMTP: " + format_moscow_time(attempt.get("started_at")) + " · результат: " + attempt["result"])
+            st.caption(tr("Попытка SMTP: ") + format_moscow_time(attempt.get("started_at")) + tr(" · результат: ") + tr({"pending": "Выполняется", "accepted": "Принято сервером", "failed": "Ошибка", "unknown": "Результат неизвестен"}.get(attempt["result"], attempt["result"])))
             if attempt["finished_at"]:
-                st.caption("Результат зафиксирован: " + format_moscow_time(attempt["finished_at"]))
+                st.caption(tr("Результат зафиксирован: ") + format_moscow_time(attempt["finished_at"]))
             if attempt["error_type"]:
-                st.caption("Тип ошибки: " + attempt["error_type"])
+                st.caption(tr("Тип ошибки: ") + attempt["error_type"])
         if not editable:
             if letter["recipient_id"]:
-                st.text("Адресат: " + letter["recipient_name"] + " — " + letter["recipient_email"])
-            st.code(f"Тема: {letter['subject']}\n\n{letter['body']}", language=None, wrap_lines=True)
+                st.text(tr("Адресат: ") + letter["recipient_name"] + " — " + letter["recipient_email"])
+            st.code(tr("Тема: {subject}\n\n{body}", subject=letter["subject"], body=letter["body"]), language=None, wrap_lines=True)
             continue
-        subject = st.text_input("Тема письма", value=letter["subject"], key="mail_subject_" + key)
-        body = st.text_area("Текст письма", value=letter["body"], height=240, key="mail_body_" + key)
+        subject = st.text_input(tr("Тема письма"), value=letter["subject"], key="mail_subject_" + key)
+        body = st.text_area(tr("Текст письма"), value=letter["body"], height=240, key="mail_body_" + key)
         options = [None] + list(by_id)
-        selected = st.selectbox("Получатель", options,
+        selected = st.selectbox(tr("Получатель"), options,
                                 index=options.index(letter["recipient_id"]) if letter["recipient_id"] in options else 0,
-                                format_func=lambda value: "Выберите адресата" if value is None else by_id[value]["name"],
+                                format_func=lambda value, empty=tr("Выберите адресата"): empty if value is None else by_id[value]["name"],
                                 key="mail_recipient_" + key)
-        st.caption("Email: " + by_id[selected]["email"] if selected else "Адресат не выбран")
+        st.caption("Email: " + by_id[selected]["email"] if selected else tr("Адресат не выбран"))
         defer, reject, send = st.columns(3)
         with defer:
-            deferred = st.button("Отложить", key="mail_defer_" + key)
+            deferred = st.button(tr("Отложить"), key="mail_defer_" + key)
         with reject:
-            rejected = st.button("Отклонить", key="mail_reject_" + key)
+            rejected = st.button(tr("Отклонить"), key="mail_reject_" + key)
         with send:
-            approved = st.button("Повторить отправку" if attempts else "Согласовать и отправить", key="mail_send_" + key,
+            approved = st.button(tr("Повторить отправку") if attempts else tr("Согласовать и отправить"), key="mail_send_" + key,
                                  disabled=not smtp_ready or selected is None or not subject.strip() or not body.strip())
         if deferred or rejected or approved:
             try:
@@ -268,27 +270,28 @@ def render_letter_actions(run, drafts):
                     record_decision(run, drafts, version, subject, body, selected, "deferred" if deferred else "rejected")
                 st.rerun()
             except (ValueError, RuntimeError, OSError):
-                st.error("Действие не завершено. Обновите просмотр и проверьте сохранённое состояние; не повторяйте отправку при неопределённом результате.")
+                st.error(tr("Действие не завершено. Обновите просмотр и проверьте сохранённое состояние; не повторяйте отправку при неопределённом результате."))
 
 
 def render_archive(directory: Path) -> None:
-    st.header("Отчёты")
+    st.header(tr("Отчёты"))
     runs, errors = list_runs(directory)
     for error in errors:
-        st.warning("Не удалось открыть файл архива: " + error)
+        st.warning(tr("Не удалось открыть файл архива: ") + error)
     if not runs:
-        st.info("Сохранённых анализов пока нет.")
+        st.info(tr("Сохранённых анализов пока нет."))
         return
     by_id = {run["run_id"]: run for run in runs}
 
     def label(run_id):
         run = by_id[run_id]
-        mode = "Ручной" if run["mode"] == "manual" else "Агентный"
+        mode = tr("Ручной") if run["mode"] == "manual" else tr("Агентный")
         return f"{format_moscow_time(run.get('started_at'))} · {mode} · " + "; ".join(p["name"] for p in run["projects"])
 
     if st.session_state.get("report_run_id") not in by_id:
         st.session_state.pop("report_run_id", None)
-    selected = st.selectbox("Отчёт", list(by_id), format_func=label, key="report_run_id")
+    labels = {run_id: label(run_id) for run_id in by_id}
+    selected = st.selectbox(tr("Отчёт"), list(by_id), format_func=labels.__getitem__, key="report_run_id")
     render_analysis_run(by_id[selected])
 
 
@@ -300,70 +303,78 @@ def open_report(run_id):
 
 
 def interval_label(hours):
-    return {1: "Каждый час", 3: "Каждые 3 часа", 12: "Каждые 12 часов", 24: "Каждые 24 часа"}[hours]
+    return {1: tr("Каждый час"), 3: tr("Каждые 3 часа"), 12: tr("Каждые 12 часов"), 24: tr("Каждые 24 часа")}[hours]
 
 
 def render_agent_settings(project_root: Path, names: dict) -> None:
-    st.header("Настройка и запуск агента")
+    st.header(tr("Настройка и запуск агента"))
     try:
         settings = load_settings(project_root / "data/agent_settings.json")
         state = load_state(project_root)
     except (OSError, ValueError):
-        st.error("Не удалось прочитать задания. Обратитесь к администратору.")
+        st.error(tr("Не удалось прочитать задания. Обратитесь к администратору."))
         return
     jobs = {job["id"]: job for job in settings["jobs"]}
     if "legacy" in settings:
-        st.warning("Найдены прежние настройки. Они не запускаются автоматически. Проверьте их и создайте задание.")
+        st.warning(tr("Найдены прежние настройки. Они не запускаются автоматически. Проверьте их и создайте задание."))
     if "agent_job_select_next" in st.session_state:
         st.session_state["agent_job_select"] = st.session_state.pop("agent_job_select_next")
     if "agent_job_select" not in st.session_state:
         st.session_state["agent_job_select"] = next(iter(jobs), None)
     if st.session_state["agent_job_select"] not in jobs:
         st.session_state["agent_job_select"] = None
-    selected = st.selectbox("Задание контроля", [None] + list(jobs), key="agent_job_select",
-                            format_func=lambda key: "Новое задание" if key is None else
-                            f"{jobs[key]['name']} · {interval_label(jobs[key]['interval_hours'])} · "
-                            + ("Включено" if jobs[key]["enabled"] else "Выключено"))
+    job_labels = {key: f"{job['name']} · {interval_label(job['interval_hours'])} · "
+                  + (tr("Включено") if job["enabled"] else tr("Выключено")) for key, job in jobs.items()}
+    job_labels[None] = tr("Новое задание")
+    selected = st.selectbox(tr("Задание контроля"), [None] + list(jobs), key="agent_job_select",
+                            format_func=job_labels.__getitem__)
     st.divider()
-    st.markdown("**Параметры задания**")
+    st.markdown(tr("**Параметры задания**"))
     current = jobs[selected] if selected else settings.get("legacy", {})
     suffix = selected or "new"
     title, timing = st.columns([2, 1])
     with title:
-        name = st.text_input("Название задания", value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix)
+        name = st.text_input(tr("Название задания"), value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix)
     with timing:
-        interval = st.selectbox("Периодичность контроля", (1, 3, 12, 24),
+        interval = st.selectbox(tr("Периодичность контроля"), (1, 3, 12, 24),
                                 index=(1, 3, 12, 24).index(current.get("interval_hours", 24)),
-                                format_func=interval_label, key="agent_job_interval_" + suffix)
+                                format_func={hours: interval_label(hours) for hours in (1, 3, 12, 24)}.__getitem__,
+                                key="agent_job_interval_" + suffix)
     if set(current.get("schedules", [])) - set(names):
-        st.warning("Некоторые сохранённые графики недоступны. Проверьте выбор.")
-    keys = st.multiselect("Графики", list(names), default=[key for key in current.get("schedules", []) if key in names],
+        st.warning(tr("Некоторые сохранённые графики недоступны. Проверьте выбор."))
+    keys = st.multiselect(tr("Графики"), list(names), default=[key for key in current.get("schedules", []) if key in names],
                           format_func=names.__getitem__, key="agent_job_schedules_" + suffix)
-    request = st.text_area("Задача для анализа (необязательно)", value=current.get("analysis_request", ""),
+    request = st.text_area(tr("Задача для анализа (необязательно)"), value=current.get("analysis_request", ""),
                            max_chars=2000, height=100, key="agent_job_request_" + suffix)
-    enabled = st.checkbox("Включено", value=current["enabled"] if selected else False, key="agent_job_enabled_" + suffix,
-                          help="После сохранения включает контроль по расписанию. Снимите флажок и сохраните, чтобы приостановить.")
-    st.caption("Для контроля по расписанию включите задание и сохраните. Запуск сейчас использует сохранённые параметры и сегодняшнюю дату.")
+    output_language = st.selectbox(tr("Язык отчёта"), ("ru", "en"),
+                                   index=("ru", "en").index(current.get("output_language", "ru") if selected
+                                                            else language().lower()),
+                                   format_func={"ru": "Русский", "en": "English"}.__getitem__,
+                                   key="agent_job_output_language_" + suffix)
+    enabled = st.checkbox(tr("Включено"), value=current["enabled"] if selected else False, key="agent_job_enabled_" + suffix,
+                          help=tr("После сохранения включает контроль по расписанию. Снимите флажок и сохраните, чтобы приостановить."))
+    st.caption(tr("Для контроля по расписанию включите задание и сохраните. Запуск сейчас использует сохранённые параметры и сегодняшнюю дату."))
     save, start, remove = st.columns(3)
     with save:
-        if st.button("Сохранить задание" if selected else "Создать задание", disabled=not keys or not name.strip(),
-                     help="Сохраняет выбранные графики, периодичность, задачу и состояние контроля. Анализ не запускается."):
+        if st.button(tr("Сохранить задание") if selected else tr("Создать задание"), key="agent_job_save", disabled=not keys or not name.strip(),
+                     help=tr("Сохраняет выбранные графики, периодичность, задачу и состояние контроля. Анализ не запускается.")):
             try:
                 job_id = save_job(project_root, name=name, schedules=keys, interval_hours=interval,
-                                  analysis_request=request, enabled=enabled, job_id=selected)
+                                  analysis_request=request, enabled=enabled, job_id=selected,
+                                  output_language=output_language)
                 st.session_state["agent_job_select_next"] = job_id
                 st.rerun()
             except (OSError, ValueError, RuntimeError):
-                st.error("Не удалось сохранить задание. Проверьте поля или повторите после завершения проверки.")
+                st.error(tr("Не удалось сохранить задание. Проверьте поля или повторите после завершения проверки."))
     with start:
-        if st.button("Запустить сейчас", type="primary", disabled=selected is None,
-                     help="Однократно запускает агента с сохранёнными параметрами, даже для приостановленного задания. Изменения сначала сохраните."):
+        if st.button(tr("Запустить сейчас"), key="agent_job_run", type="primary", disabled=selected is None,
+                     help=tr("Однократно запускает агента с сохранёнными параметрами, даже для приостановленного задания. Изменения сначала сохраните.")):
             if monotonic() - st.session_state.get("agent_settings_finished", float("-inf")) < 5:
-                st.info("Повторное нажатие пропущено. Дождитесь 5 секунд.")
+                st.info(tr("Повторное нажатие пропущено. Дождитесь 5 секунд."))
             else:
                 try:
                     st.session_state.pop("agent_settings_error", None)
-                    with st.spinner("Агент проверяет проекты..."):
+                    with st.spinner(tr("Агент проверяет проекты...")):
                         run_due(project_root, job_id=selected)
                 except (OSError, ValueError, RuntimeError):
                     st.session_state["agent_settings_error"] = "Проверка недоступна: другая проверка уже выполняется или данные недоступны."
@@ -371,29 +382,29 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
                     st.session_state["agent_settings_finished"] = monotonic()
                 st.rerun()
     with remove:
-        if st.button("Удалить задание", disabled=selected is None,
-                     help="Удаляет задание и его расписание. Сохранённые отчёты и письма остаются."):
+        if st.button(tr("Удалить задание"), key="agent_job_delete", disabled=selected is None,
+                     help=tr("Удаляет задание и его расписание. Сохранённые отчёты и письма остаются.")):
             try:
                 delete_job(project_root, selected)
                 st.session_state["agent_job_select_next"] = None
                 st.rerun()
             except (OSError, ValueError, RuntimeError):
-                st.error("Не удалось удалить задание. Возможно, агент сейчас выполняет анализ.")
+                st.error(tr("Не удалось удалить задание. Возможно, агент сейчас выполняет анализ."))
     if st.session_state.get("agent_settings_error"):
-        st.error(st.session_state["agent_settings_error"])
+        st.error(tr(st.session_state["agent_settings_error"]))
     if selected:
         entry = state["jobs"].get(selected, {})
-        labels = {"never": "Ещё не запускалось", "running": "Выполняется", "completed": "Успешно", "failed": "Ошибка",
-                  "incomplete": "Не завершено", "interrupted": "Прервано"}
-        st.caption("Контроль: " + ("Включён" if current["enabled"] else "Приостановлен"))
+        labels = {"never": tr("Ещё не запускалось"), "running": tr("Выполняется"), "completed": tr("Успешно"), "failed": tr("Ошибка"),
+                  "incomplete": tr("Не завершено"), "interrupted": tr("Прервано")}
+        st.caption(tr("Контроль: ") + (tr("Включён") if current["enabled"] else tr("Приостановлен")))
         last, following = st.columns(2)
-        last.caption("Последний запуск: " + format_moscow_time(entry.get("last_started_at")))
-        following.caption("Следующий запуск: " + format_moscow_time(entry.get("next_run_at")))
-        st.text("Результат: " + labels.get(entry.get("status"), "Ещё не запускалось"))
+        last.caption(tr("Последний запуск: ") + format_moscow_time(entry.get("last_started_at")))
+        following.caption(tr("Следующий запуск: ") + format_moscow_time(entry.get("next_run_at")))
+        st.text(tr("Результат: ") + labels.get(entry.get("status"), tr("Ещё не запускалось")))
         if entry.get("status") in ("failed", "incomplete", "interrupted"):
-            st.warning("Проверка не завершена успешно. Подробности доступны в отчёте, если он сохранён.")
+            st.warning(tr("Проверка не завершена успешно. Подробности доступны в отчёте, если он сохранён."))
         if entry.get("run_id"):
-            st.button("Открыть отчёт задания", on_click=open_report, args=(entry["run_id"],))
+            st.button(tr("Открыть отчёт задания"), key="agent_job_report", on_click=open_report, args=(entry["run_id"],))
 
 
 def ordered_schedule_items(schedule):
@@ -421,7 +432,7 @@ def ordered_schedule_items(schedule):
 def schedule_rows(schedule):
     ordered = ordered_schedule_items(schedule)
     base_level = min((item.level for item in ordered), default=0)
-    statuses = {"not_started": "Не начато", "in_progress": "В работе", "completed": "Завершено"}
+    statuses = {"not_started": tr("Не начато"), "in_progress": tr("В работе"), "completed": tr("Завершено")}
     return [{
         "WBS": item.code,
         "Уровень": item.level,
@@ -450,7 +461,7 @@ def schedule_options(fixtures):
     try:
         server_names = load_project_server_names(fixtures.parent / "project_server")
     except (OSError, ValueError, KeyError, TypeError):
-        st.error("Не удалось прочитать список графиков Project Server.")
+        st.error(tr("Не удалось прочитать список графиков Project Server."))
         server_names = {}
     names = {key: name for key, name in load_schedule_names(fixtures).items() if (fixtures / key).is_dir()}
     names.update({"project_server:" + uid: name for uid, name in server_names.items()})
@@ -458,15 +469,15 @@ def schedule_options(fixtures):
 
 
 def render_project_schedules(fixtures):
-    st.header("Графики проектов")
-    st.caption("Данные последней загруженной выгрузки могут отличаться от данных сохранённого отчёта")
+    st.header(tr("Графики проектов"))
+    st.caption(tr("Данные последней загруженной выгрузки могут отличаться от данных сохранённого отчёта"))
     names = schedule_options(fixtures)
     if not names:
-        st.info("Нет доступных графиков.")
+        st.info(tr("Нет доступных графиков."))
         return
     if st.session_state.get("schedule_viewer_project") not in names:
         st.session_state.pop("schedule_viewer_project", None)
-    key = st.selectbox("Проект", list(names), format_func=names.__getitem__, key="schedule_viewer_project")
+    key = st.selectbox(tr("Проект"), list(names), format_func=names.__getitem__, key="schedule_viewer_project")
     try:
         schedule = (load_project_server_schedule(fixtures.parent / "project_server" / key.split(":", 1)[1])
                     if key.startswith("project_server:") else load_project_schedule(fixtures / key))
@@ -474,16 +485,22 @@ def render_project_schedules(fixtures):
                      key="schedule_viewer_table_" + key,
                      column_config={
                          "WBS": st.column_config.TextColumn(width=100),
-                         "Уровень": st.column_config.NumberColumn(width=70),
-                         "Наименование": st.column_config.TextColumn(width=420),
-                         "Начало": st.column_config.TextColumn(width=110),
-                         "Окончание": st.column_config.TextColumn(width=110),
-                         "Прогресс, %": st.column_config.NumberColumn(width=110, format="%.0f"),
-                         "Статус": st.column_config.TextColumn(width=120),
-                         "Внешняя работа": st.column_config.CheckboxColumn(width=120),
+                         "Уровень": st.column_config.NumberColumn(label=tr("Уровень"), width=70),
+                         "Наименование": st.column_config.TextColumn(label=tr("Наименование"), width=420),
+                         "Начало": st.column_config.TextColumn(label=tr("Начало"), width=110),
+                         "Окончание": st.column_config.TextColumn(label=tr("Окончание"), width=110),
+                         "Прогресс, %": st.column_config.NumberColumn(label=tr("Прогресс, %"), width=110, format="%.0f"),
+                         "Статус": st.column_config.TextColumn(label=tr("Статус"), width=120),
+                         "Внешняя работа": st.column_config.CheckboxColumn(label=tr("Внешняя работа"), width=120),
                      })
     except (OSError, ValueError, KeyError, TypeError):
-        st.error("Не удалось открыть график. Проверьте загруженную выгрузку.")
+        st.error(tr("Не удалось открыть график. Проверьте загруженную выгрузку."))
+
+
+def update_new_report_language():
+    # A new, unsaved job starts in the UI language; saved jobs remain independent.
+    if st.session_state.get("agent_job_select") is None:
+        st.session_state.pop("agent_job_output_language_new", None)
 
 
 def main() -> None:
@@ -492,15 +509,19 @@ def main() -> None:
     fixtures = project_root / "data/fixtures/planr"
     st.set_page_config(page_title="AI Project Control Agent")
     st.title("AI Project Control Agent")
-    st.caption("Интеллектуальный контроль исполнения проектов")
+    st.caption(tr("Интеллектуальный контроль исполнения проектов"))
+    with st.container(horizontal=True, horizontal_alignment="right"):
+        st.selectbox("RU / EN", ("RU", "EN"), key="ui_language", width=100,
+                     label_visibility="collapsed", on_change=update_new_report_language)
     st.image(str(project_root / "assets/project_control_hero.png"), width="stretch")
-    section = st.radio("Раздел", ("Агент", "Дополнительно"), horizontal=True,
-                       label_visibility="collapsed", key="main_section")
+    section = st.radio(tr("Раздел"), ("Агент", "Дополнительно"), horizontal=True,
+                       label_visibility="collapsed", key="main_section",
+                       format_func={key: tr(key) for key in ("Агент", "Дополнительно")}.__getitem__)
     if section == "Агент":
         render_agent_settings(project_root, schedule_options(fixtures))
         return
     # Default tabs switch entirely in the browser: the dataframe stays mounted.
-    reports, schedules, knowledge = st.tabs(["Отчёты", "Графики проектов", "База знаний (RAG)"])
+    reports, schedules, knowledge = st.tabs([tr("Отчёты"), tr("Графики проектов"), tr("База знаний (RAG)")])
     with reports:
         render_archive(project_root / "data/analysis_runs")
     with schedules:
