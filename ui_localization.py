@@ -11,7 +11,7 @@ EN = {
         "Daily limit reached. Jobs are paused; enable them manually after the day changes.",
     "Язык отчёта": "Report language", "Язык отчёта: ": "Report language: ",
     "Принято сервером": "Accepted by server", "Результат неизвестен": "Outcome unknown",
-    "Агент": "Agent", "Дополнительно": "More", "Раздел": "Section",
+    "Агент": "Agent", "Дополнительно": "Additional", "Раздел": "Section",
     "Интеллектуальный контроль исполнения проектов": "Intelligent project execution control",
     "Отчёты": "Reports", "Графики проектов": "Project schedules", "База знаний (RAG)": "Knowledge base (RAG)",
     "Настройка и запуск агента": "Configure and run the agent", "Задание контроля": "Control job",

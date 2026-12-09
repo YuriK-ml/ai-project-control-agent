@@ -339,10 +339,12 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
     with title:
         name = st.text_input(tr("Название задания"), value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix)
     with timing:
+        interval_key = "agent_job_interval_" + suffix
         interval = st.selectbox(tr("Периодичность контроля"), (1, 3, 12, 24),
-                                index=(1, 3, 12, 24).index(current.get("interval_hours", 24)),
+                                index=0 if interval_key in st.session_state else
+                                (1, 3, 12, 24).index(current.get("interval_hours", 24)),
                                 format_func={hours: interval_label(hours) for hours in (1, 3, 12, 24)}.__getitem__,
-                                key="agent_job_interval_" + suffix)
+                                key=interval_key)
     if set(current.get("schedules", [])) - set(names):
         st.warning(tr("Некоторые сохранённые графики недоступны. Проверьте выбор."))
     keys = st.multiselect(tr("Графики"), list(names), default=[key for key in current.get("schedules", []) if key in names],
@@ -504,6 +506,13 @@ def render_project_schedules(fixtures):
 
 
 def update_new_report_language():
+    # Resend selected values when format_func changes their translated labels.
+    # Otherwise the browser can retain labels no longer present in the options.
+    st.session_state["main_section"] = st.session_state.get("main_section", "Агент")
+    selected_job = st.session_state.get("agent_job_select")
+    for key in ("agent_job_select", "agent_job_interval_" + (selected_job or "new")):
+        if key in st.session_state:
+            st.session_state[key] = st.session_state[key]
     # A new, unsaved job starts in the UI language; saved jobs remain independent.
     if st.session_state.get("agent_job_select") is None:
         st.session_state.pop("agent_job_output_language_new", None)

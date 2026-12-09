@@ -38,12 +38,16 @@ class AgentLocalizationTest(unittest.TestCase):
         app.checkbox(key="agent_job_enabled_" + second).set_value(True)
         app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
         self.assertFalse(app.exception, app.exception)
-        self.assertEqual(app.radio[0].options, ["Agent", "More"])
+        self.assertEqual(app.radio[0].options, ["Agent", "Additional"])
         self.assertEqual(app.selectbox(key="agent_job_select").value, second)
         self.assertIn("Первое задание · Every 3 hours · Disabled", app.selectbox(key="agent_job_select").options)
         self.assertEqual(app.text_area(key="agent_job_request_" + second).value, "Несохранённый текст")
         self.assertEqual(app.text_input(key="agent_job_name_" + second).value, "Изменённое название")
         self.assertEqual(app.selectbox(key="agent_job_interval_" + second).value, 1)
+        self.assertTrue(app.selectbox(key="agent_job_select").proto.set_value)
+        self.assertTrue(app.selectbox(key="agent_job_interval_" + second).proto.set_value)
+        self.assertEqual(app.selectbox(key="agent_job_select").proto.raw_value, "Второе задание · Every 12 hours · Disabled")
+        self.assertEqual(app.selectbox(key="agent_job_interval_" + second).proto.raw_value, "Every hour")
         self.assertTrue(app.checkbox(key="agent_job_enabled_" + second).value)
         self.assertEqual(app.button(key="agent_job_run").label, "Run now")
         self.assertTrue(app.button(key="agent_job_run").help.isascii())
@@ -56,6 +60,10 @@ class AgentLocalizationTest(unittest.TestCase):
         self.assertEqual(app.button(key="agent_job_run").label, "Запустить сейчас")
         self.assertEqual(app.selectbox(key="agent_job_select").value, second)
         self.assertEqual(app.text_area(key="agent_job_request_" + second).value, "Несохранённый текст")
+        self.assertEqual(app.text_input(key="agent_job_name_" + second).value, "Изменённое название")
+        self.assertEqual(app.selectbox(key="agent_job_interval_" + second).value, 1)
+        self.assertTrue(app.selectbox(key="agent_job_select").proto.set_value)
+        self.assertTrue(app.selectbox(key="agent_job_interval_" + second).proto.set_value)
         for path, before in files.items():
             self.assertEqual(path.read_bytes(), before)
         self.api.assert_not_called()
@@ -89,6 +97,41 @@ class AgentLocalizationTest(unittest.TestCase):
         app.button(key="agent_job_delete").click().run(timeout=20)
         self.assertFalse(app.exception, app.exception)
         self.assertIsNone(app.selectbox(key="agent_job_select").value)
+        self.api.assert_not_called()
+
+    def test_radio_selection_is_resent_in_both_sections_on_language_roundtrip(self):
+        for section in ("Агент", "Дополнительно"):
+            with self.subTest(section=section):
+                app = self.app()
+                app.radio(key="main_section").set_value(section).run(timeout=20)
+                expected_index = ("Агент", "Дополнительно").index(section)
+                for lang in ("EN", "RU"):
+                    app.selectbox(key="ui_language").set_value(lang).run(timeout=20)
+                    radio = app.radio(key="main_section")
+                    self.assertEqual(radio.value, section)
+                    self.assertEqual(radio.index, expected_index)
+                    # State alone passes even with the browser bug. Require a
+                    # server update carrying the selected label after relabeling.
+                    self.assertTrue(radio.proto.set_value)
+                    self.assertEqual(radio.proto.raw_value, radio.options[expected_index])
+                    self.assertEqual(radio.options, ["Agent", "Additional"] if lang == "EN" else ["Агент", "Дополнительно"])
+                    self.assertFalse(app.exception, app.exception)
+        self.api.assert_not_called()
+        self.generate.assert_not_called()
+
+    def test_open_job_report_in_english_selects_additional_and_reports(self):
+        job_id = save_job(self.root, name="Job", schedules=self.keys, interval_hours=12)
+        run_id = "00000000-0000-4000-8000-000000000002"
+        with patch.object(ui, "load_state", return_value={"jobs": {job_id: {"status": "completed", "run_id": run_id}}}), patch.object(ui, "render_archive"):
+            app = self.app()
+            app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
+            app.button(key="agent_job_report").click().run(timeout=20)
+            self.assertEqual(app.radio(key="main_section").value, "Дополнительно")
+            self.assertTrue(app.radio(key="main_section").proto.set_value)
+            self.assertEqual(app.radio(key="main_section").proto.raw_value, "Additional")
+            self.assertEqual(app.tabs[0].label, "Reports")
+            self.assertEqual(app.session_state["report_run_id"], run_id)
+            self.assertFalse(app.exception, app.exception)
         self.api.assert_not_called()
 
 

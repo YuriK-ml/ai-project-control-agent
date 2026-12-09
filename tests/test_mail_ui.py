@@ -23,6 +23,39 @@ CONFIG = {"SMTP_HOST": "smtp.example.test", "SMTP_PORT": "465", "SMTP_USER": "sy
 
 
 class MailInterfaceTest(unittest.TestCase):
+    def test_english_drafts_support_existing_decisions_and_mock_smtp_without_regeneration(self):
+        self.set_english_drafts()
+        before = {path: path.read_bytes() for path in self.source_bytes}
+        recipient = save_recipient("Test manager", "recipient@example.test", path=self.book)
+        app = self.app()
+        self.assertTrue(all(w.value.startswith("Dear Project Manager,") for w in app.text_area))
+        self.widget(app.selectbox, "mail_recipient_", "v1").set_value(recipient["id"])
+        self.widget(app.button, "mail_defer_", "v1").click().run(timeout=20)
+        app = self.app()
+        self.assertEqual(self.widget(app.text_area, "mail_body_", "v1").value,
+                         "Dear Project Manager,\n\nPlease confirm the current schedule status.")
+        self.widget(app.button, "mail_reject_", "v2").click().run(timeout=20)
+        self.widget(app.button, "mail_send_", "v1").click().run(timeout=20)
+        self.assertFalse(app.exception, app.exception)
+        self.smtp.return_value.send_message.assert_called_once()
+        message = self.smtp.return_value.send_message.call_args.args[0]
+        self.assertTrue(message.get_content().startswith("Dear Project Manager,"))
+        app = self.app()
+        self.assertFalse(any(b.key.startswith("mail_send_") and b.key.endswith("v1") for b in app.button))
+        self.smtp.return_value.send_message.assert_called_once()
+        self.openai.assert_not_called()
+        self.generate.assert_not_called()
+        for path, content in before.items():
+            self.assertEqual(path.read_bytes(), content)
+
+    def set_english_drafts(self):
+        self.run["output_language"] = "en"
+        (self.root / "runs" / (self.run["run_id"] + ".json")).write_text(json.dumps(self.run), encoding="utf-8")
+        for letter in self.drafts["letters"]:
+            letter["subject"] = "Schedule clarification: " + letter["name"]
+            letter["body"] = "Dear Project Manager,\n\nPlease confirm the current schedule status."
+        self.draft_path.write_text(json.dumps(self.drafts), encoding="utf-8")
+
     def setUp(self):
         temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name); self.book = self.root / "recipients.json"

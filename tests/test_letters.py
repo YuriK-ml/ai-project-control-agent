@@ -186,3 +186,74 @@ class LetterGeneratorTest(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "уже готовятся"): self.invoke(run)
         self.sdk.OpenAI.assert_not_called()
         self.assertTrue(lock.exists())
+
+    def test_direct_ru_en_generation_single_call_schema_and_reopening(self):
+        schemas = []
+        for language, greeting in (("ru", "Добрый день!"), ("en", "Dear Project Manager,")):
+            for count in (1, 3):
+                with self.subTest(language=language, count=count):
+                    run = self.saved_run("agent", count)
+                    run["output_language"] = language
+                    original = deepcopy(run)
+                    self.reply(count)
+                    if language == "en":
+                        payload = {"letters": [{
+                            "version_id": s.version_id,
+                            "subject": "Schedule clarification: " + s.name,
+                            "body": "Dear Project Manager,\n\nPlease clarify the status of A-1, «" + s.items[0].name + "», against the scheduled finish date."
+                        } for s in self.schedules[:count]]}
+                        self.create.return_value.output_text = json.dumps(payload)
+                    self.create.reset_mock()
+                    result = self.invoke(run)
+                    self.create.assert_called_once()
+                    instructions = self.create.call_args.kwargs["instructions"]
+                    self.assertIn("directly in " + ("English" if language == "en" else "Russian"), instructions)
+                    self.assertIn('Start each body with "' + greeting + '"', instructions)
+                    self.assertNotIn('Start each body with "' + ("Добрый день!" if language == "en" else "Dear Project Manager,") + '"', instructions)
+                    self.assertIn("Preserve original project and work names, WBS, codes", instructions)
+                    schemas.append(deepcopy(self.create.call_args.kwargs["text"]["format"]["schema"]))
+                    for letter, source in zip(result["letters"], self.schedules[:count]):
+                        self.assertTrue(letter["body"].startswith(greeting))
+                        self.assertIn(source.name, letter["subject"])
+                        self.assertIn("A-1", letter["body"])
+                    path = self.directory / (run["run_id"] + ".json")
+                    before = path.read_bytes()
+                    self.sdk.OpenAI.reset_mock()
+                    with patch.dict(sys.modules, {"openai": self.sdk}), patch.dict(os.environ, {}, clear=True):
+                        self.assertEqual(load_letters(run, directory=self.directory), result)
+                        self.assertEqual(generate_letters(run, directory=self.directory), result)
+                    self.sdk.OpenAI.assert_not_called()
+                    self.assertEqual(path.read_bytes(), before)
+                    self.assertEqual(run, original)
+        self.assertEqual(schemas[0], schemas[2])
+        self.assertEqual(schemas[1], schemas[3])
+
+    def test_legacy_russian_drafts_for_english_reports_remain_unchanged(self):
+        run = self.saved_run(count=1)
+        run.pop("output_language")
+        self.reply(1)
+        original = self.invoke(run)
+        self.assertIn('Start each body with "Добрый день!"', self.create.call_args.kwargs["instructions"])
+        path = self.directory / (run["run_id"] + ".json")
+        before = path.read_bytes()
+        run["output_language"] = "en"
+        self.sdk.OpenAI.reset_mock()
+        with patch.dict(sys.modules, {"openai": self.sdk}), patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(load_letters(run, directory=self.directory), original)
+            self.assertEqual(generate_letters(run, directory=self.directory), original)
+        self.sdk.OpenAI.assert_not_called()
+        self.assertEqual(path.read_bytes(), before)
+
+    def test_new_greeting_must_match_report_language(self):
+        for language, wrong in (("en", "Добрый день!"), ("ru", "Dear Project Manager,")):
+            with self.subTest(language=language):
+                run = self.saved_run(count=1)
+                run["output_language"] = language
+                self.reply(1)
+                payload = {"letters": [dict(draft(self.schedules[0]), body=wrong + "\nClarify the schedule.")]}
+                self.create.return_value.output_text = json.dumps(payload)
+                self.create.reset_mock()
+                with self.assertRaises(RuntimeError):
+                    self.invoke(run)
+                self.create.assert_called_once()
+                self.assertFalse((self.directory / (run["run_id"] + ".json")).exists())
