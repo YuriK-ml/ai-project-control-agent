@@ -137,7 +137,6 @@ def render_analysis_run(run: dict) -> None:
     st.text(tr("Дата анализа: ") + run["analysis_date"])
     st.text(tr("Язык отчёта: ") + ("English" if run.get("output_language", "ru") == "en" else "Русский"))
     st.text(tr("Выполнение: ") + format_moscow_time(run.get("started_at")) + " — " + format_moscow_time(run.get("finished_at")))
-    st.text(tr("Режим: ") + (tr("Ручной") if run["mode"] == "manual" else tr("Агентный")))
     st.text(tr("Графики: ") + "; ".join(p["name"] for p in run["projects"]))
     if "analysis_request" not in run:
         st.text(tr("Задача анализа не сохранена."))
@@ -285,8 +284,7 @@ def render_archive(directory: Path) -> None:
 
     def label(run_id):
         run = by_id[run_id]
-        mode = tr("Ручной") if run["mode"] == "manual" else tr("Агентный")
-        return f"{format_moscow_time(run.get('started_at'))} · {mode} · " + "; ".join(p["name"] for p in run["projects"])
+        return f"{format_moscow_time(run.get('started_at'))} · " + run.get("job_name", tr("Архивный анализ"))
 
     if st.session_state.get("report_run_id") not in by_id:
         st.session_state.pop("report_run_id", None)

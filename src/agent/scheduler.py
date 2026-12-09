@@ -203,6 +203,7 @@ def run_due(root: Path, *, job_id=None) -> list[dict]:
                 day = date.today()
                 schedules, findings = prepare_schedule_data(root / "data/fixtures/planr", job["schedules"], day)
                 result = run_agent(schedules, findings, day, analysis_request=job["analysis_request"],
+                                   job_name=job["name"],
                                    output_language=job.get("output_language", "ru"),
                                    trace_directory=root / "data/analysis_runs", terminal_output=False)
                 run_id = result["run_id"]

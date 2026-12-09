@@ -120,6 +120,7 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         runs, errors = list_runs(self.root / "data/analysis_runs")
         self.assertEqual(errors, [])
         self.assertEqual(len(runs), 1)
+        self.assertEqual(runs[0]["job_name"], "Контроль сроков")
         self.assertEqual(runs[0]["analysis_request"], self.request)
         self.assertEqual(set(runs[0]["control_findings"]), {"v1", SERVER_ID})
         self.assertEqual(runs[0]["analysis_date"], date.today().isoformat())

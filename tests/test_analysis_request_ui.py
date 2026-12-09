@@ -98,7 +98,7 @@ class ReportPresentationTest(unittest.TestCase):
         self.run.update(analysis_request='  Проверить сроки\nбез догадок  ', rag_mode='enabled')
         self.render()
         self.st.text.assert_any_call('Задача анализа: ' + self.run['analysis_request'])
-        self.st.text.assert_any_call('Режим: Ручной')
+        self.assertNotIn('Режим: Ручной', [call.args[0] for call in self.st.text.call_args_list])
         self.st.text.assert_any_call('Дата анализа: 2026-11-14')
         del self.run['analysis_request']
         del self.run['rag_mode']

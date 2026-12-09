@@ -102,8 +102,8 @@ class AnalysisArchiveTest(unittest.TestCase):
         st.button.assert_called_once_with("Подготовить письма",key="letters_"+value["run_id"]);st.dataframe.assert_not_called()
         self.assertEqual(listing.call_args.args[0].name,"analysis_runs")
         label=st.selectbox.call_args.kwargs["format_func"](value["run_id"])
-        self.assertIn("Ручной",label)
-        self.assertIn("Project 1",label)
+        self.assertIn("Архивный анализ",label)
+        self.assertNotIn("Project 1",label)
 
     def test_empty_archive_and_bad_file_warning_do_not_crash_ui(self):
         st=MagicMock();st.session_state={}

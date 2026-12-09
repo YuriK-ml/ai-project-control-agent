@@ -27,6 +27,7 @@ def run_agent(
     terminal_output: bool = True,
     analysis_request: Optional[str] = None,
     output_language: str = "ru",
+    job_name: Optional[str] = None,
 ) -> dict:
     if output_language not in ("ru", "en"):
         raise ValueError("Unsupported output language")
@@ -38,7 +39,7 @@ def run_agent(
         as_of_date, len(schedules),
         sum(len(findings.get(schedule.version_id, [])) for schedule in schedules),
         directory, terminal_output, analysis_request=analysis_request,
-        schedules=schedules, findings=findings, model=MODEL, output_language=output_language,
+        schedules=schedules, findings=findings, model=MODEL, output_language=output_language, job_name=job_name,
     )
     status, management_result = "failed", None
     step = 0

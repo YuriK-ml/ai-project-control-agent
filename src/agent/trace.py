@@ -41,13 +41,16 @@ def _safe_value(value):
 
 
 def new_run(mode, schedules, findings, as_of_date, model, *, analysis_request=None, rag_mode=None,
-            output_language="ru"):
+            output_language="ru", job_name=None):
     if output_language not in ("ru", "en"):
         raise ValueError("Invalid output language")
+    if job_name is not None and (not isinstance(job_name, str) or not job_name.strip() or len(job_name) > 200):
+        raise ValueError("Invalid job name")
     return {
         "run_id": str(uuid4()), "mode": mode, "analysis_date": as_of_date.isoformat(),
         "analysis_request": analysis_request if analysis_request is not None else "",
         "output_language": output_language,
+        **({"job_name": job_name} if job_name is not None else {}),
         "rag_mode": rag_mode if rag_mode is not None else ("auto" if mode == "agent" else "disabled"),
         "started_at": datetime.now(timezone.utc).isoformat(), "finished_at": None,
         "status": "running", "projects": [
@@ -111,8 +114,10 @@ def load_run(path: Path) -> dict:
         expected = {"run_id", "mode", "analysis_date", "started_at", "finished_at", "status",
                     "projects", "management_result", "control_findings", "metrics",
                     "technical_events", "semantic_events"}
-        if not isinstance(data, dict) or not expected <= set(data) or set(data) - expected - {"analysis_request", "rag_mode", "output_language"}:
+        if not isinstance(data, dict) or not expected <= set(data) or set(data) - expected - {"analysis_request", "rag_mode", "output_language", "job_name"}:
             raise ValueError("Unsupported archive format")
+        if "job_name" in data and (not isinstance(data["job_name"], str) or not data["job_name"].strip() or len(data["job_name"]) > 200):
+            raise ValueError("Invalid job name")
         if data.get("output_language", "ru") not in ("ru", "en"):
             raise ValueError("Invalid output language")
         if "analysis_request" in data and not isinstance(data["analysis_request"], str):
@@ -223,7 +228,7 @@ class RunTrace:
         self, as_of_date: date, schedule_count: int, finding_count: int,
         directory: Path, terminal_output: bool,
         analysis_request: Optional[str] = None,
-        schedules=(), findings=None, model=None, output_language="ru",
+        schedules=(), findings=None, model=None, output_language="ru", job_name=None,
     ):
         self.directory = Path(directory)
         self.data = {
@@ -237,7 +242,8 @@ class RunTrace:
             "status": "running",
         }
         self.inputs = new_run("agent", schedules, findings or {}, as_of_date, model,
-                              analysis_request=analysis_request, rag_mode="auto", output_language=output_language)
+                              analysis_request=analysis_request, rag_mode="auto", output_language=output_language,
+                              job_name=job_name)
         self.inputs.update({key: self.data[key] for key in ("run_id", "started_at")})
         self.logger = logging.Logger("project_agent_run", level=logging.INFO)
         self.logger.propagate = False
