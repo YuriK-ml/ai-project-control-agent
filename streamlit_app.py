@@ -510,13 +510,16 @@ def main() -> None:
     st.set_page_config(page_title="AI Project Control Agent")
     st.title("AI Project Control Agent")
     st.caption(tr("Интеллектуальный контроль исполнения проектов"))
-    with st.container(horizontal=True, horizontal_alignment="right"):
-        st.selectbox("RU / EN", ("RU", "EN"), key="ui_language", width=100,
-                     label_visibility="collapsed", on_change=update_new_report_language)
     st.image(str(project_root / "assets/project_control_hero.png"), width="stretch")
-    section = st.radio(tr("Раздел"), ("Агент", "Дополнительно"), horizontal=True,
-                       label_visibility="collapsed", key="main_section",
-                       format_func={key: tr(key) for key in ("Агент", "Дополнительно")}.__getitem__)
+    navigation, locale = st.columns([5, 1], gap="small", vertical_alignment="center")
+    with navigation:
+        section = st.radio(tr("Раздел"), ("Агент", "Дополнительно"), horizontal=True,
+                           label_visibility="collapsed", key="main_section",
+                           format_func={key: tr(key) for key in ("Агент", "Дополнительно")}.__getitem__)
+    with locale:
+        with st.container(horizontal=True, horizontal_alignment="right"):
+            st.selectbox("RU / EN", ("RU", "EN"), key="ui_language", width=100,
+                         label_visibility="collapsed", on_change=update_new_report_language)
     if section == "Агент":
         render_agent_settings(project_root, schedule_options(fixtures))
         return

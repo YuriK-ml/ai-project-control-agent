@@ -88,6 +88,7 @@ class AnalysisArchiveTest(unittest.TestCase):
         ui=importlib.util.module_from_spec(spec)
         with patch.dict("sys.modules",{"streamlit":st}):spec.loader.exec_module(ui)
         st.radio.return_value="Дополнительно";st.tabs.return_value=[MagicMock(),MagicMock(),MagicMock()];st.selectbox.return_value=value["run_id"];st.button.return_value=False
+        st.columns.return_value=[MagicMock(),MagicMock()]
         with patch.dict(os.environ,{},clear=True),patch.object(ui,"load_dotenv"),patch.object(
             ui,"load_schedule_names") as names,patch("src.agent.preparation.load_project_schedule") as load,patch.object(
             ui,"render_knowledge_base") as kb,patch.object(ui,"render_project_schedules"),patch("src.agent.analyzer.analyze_project") as analyze,patch(
