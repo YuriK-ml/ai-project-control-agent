@@ -504,8 +504,8 @@ def render_project_schedules(fixtures):
         st.dataframe(schedule_table(schedule), height=520, hide_index=True, width="stretch",
                      key="schedule_viewer_table_" + key,
                      column_config={
-                         "WBS": st.column_config.TextColumn(width=100),
-                         "Уровень": st.column_config.NumberColumn(label=tr("Уровень"), width=70),
+                         "WBS": st.column_config.TextColumn(width=75),
+                         "Уровень": None,
                          "Наименование": st.column_config.TextColumn(label=tr("Наименование"), width=420),
                          "Начало": st.column_config.TextColumn(label=tr("Начало"), width=110),
                          "Окончание": st.column_config.TextColumn(label=tr("Окончание"), width=110),
