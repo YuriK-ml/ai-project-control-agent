@@ -54,6 +54,22 @@ class ReportPresentationTest(unittest.TestCase):
                 self.st.button.assert_called_once_with('Подготовить письма', key='letters_' + self.run['run_id'])
         self.generate.assert_not_called()
 
+    def test_scroll_to_report_is_one_shot_and_only_requested_by_open_button(self):
+        self.st.selectbox.return_value = self.run['run_id']
+        with patch.object(self.ui, 'list_runs', return_value=([self.run], [])):
+            self.ui.render_archive(Path('unused'))
+            self.st.html.assert_not_called()
+            self.ui.open_report(self.run['run_id'])
+            self.assertEqual(self.st.session_state['report_run_id'], self.run['run_id'])
+            self.ui.render_archive(Path('unused'))
+            self.st.html.assert_called_once()
+            self.assertTrue(self.st.html.call_args.kwargs['unsafe_allow_javascript'])
+            self.assertIn("getElementById('job-report-start')", self.st.html.call_args.args[0])
+            self.assertNotIn('scroll_to_job_report', self.st.session_state)
+            self.ui.render_archive(Path('unused'))
+            self.st.html.assert_called_once()
+        self.api.assert_not_called()
+
     def test_saved_letters_reopen_without_generation(self):
         self.render(prepare=True)
         self.generate.assert_called_once_with(self.run)

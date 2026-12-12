@@ -273,7 +273,8 @@ def render_letter_actions(run, drafts):
 
 
 def render_archive(directory: Path) -> None:
-    st.header(tr("Отчёты"))
+    scroll_to_start = st.session_state.pop("scroll_to_job_report", False)
+    st.header(tr("Отчёты"), anchor="job-report-start")
     runs, errors = list_runs(directory)
     for error in errors:
         st.warning(tr("Не удалось открыть файл архива: ") + error)
@@ -291,6 +292,11 @@ def render_archive(directory: Path) -> None:
     labels = {run_id: label(run_id) for run_id in by_id}
     selected = st.selectbox(tr("Отчёт"), list(by_id), format_func=labels.__getitem__, key="report_run_id")
     render_analysis_run(by_id[selected])
+    if scroll_to_start:
+        st.html("""<script>
+            requestAnimationFrame(() => document.getElementById('job-report-start')
+                ?.scrollIntoView({block: 'start', behavior: 'instant'}));
+        </script>""", unsafe_allow_javascript=True)
 
 
 def open_report(run_id):
@@ -298,6 +304,7 @@ def open_report(run_id):
     st.session_state["main_section"] = "Дополнительно"
     st.session_state["additional_section"] = "Отчёты"
     st.session_state["report_run_id"] = run_id
+    st.session_state["scroll_to_job_report"] = True
 
 
 def interval_label(hours):
@@ -323,7 +330,7 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
     if "agent_job_select_next" in st.session_state:
         st.session_state["agent_job_select"] = st.session_state.pop("agent_job_select_next")
     if "agent_job_select" not in st.session_state:
-        st.session_state["agent_job_select"] = next(iter(jobs), None)
+        st.session_state["agent_job_select"] = st.session_state.get("selected_agent_job_id", next(iter(jobs), None))
     if st.session_state["agent_job_select"] not in jobs:
         st.session_state["agent_job_select"] = None
     job_labels = {key: f"{job['name']} · {interval_label(job['interval_hours'])} · "
@@ -331,6 +338,8 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
     job_labels[None] = tr("Новое задание")
     selected = st.selectbox(tr("Задание контроля"), [None] + list(jobs), key="agent_job_select",
                             format_func=job_labels.__getitem__)
+    # This non-widget value survives Streamlit's cleanup when Agent is hidden.
+    st.session_state["selected_agent_job_id"] = selected
     st.divider()
     st.markdown(tr("**Параметры задания**"))
     current = jobs[selected] if selected else settings.get("legacy", {})

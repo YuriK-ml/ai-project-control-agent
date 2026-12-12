@@ -98,6 +98,38 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.api.assert_not_called()
         self.assertFalse((self.root / "data/analysis_runs").exists())
 
+    def test_job_choice_survives_navigation_but_unsaved_edits_are_not_saved(self):
+        first = save_job(self.root, name="First", schedules=self.keys[:1], interval_hours=3)
+        second = save_job(self.root, name="Second", schedules=self.keys, interval_hours=12,
+                          analysis_request="Saved request", output_language="en")
+        path = self.root / "data/agent_settings.json"
+        before = path.read_bytes()
+        app = self.app()
+        app.selectbox(key="agent_job_select").set_value(second).run(timeout=20)
+        app.text_area(key="agent_job_request_" + second).set_value("Unsaved request").run(timeout=20)
+        app.radio(key="main_section").set_value("Дополнительно").run(timeout=20)
+        self.assertEqual(app.session_state["selected_agent_job_id"], second)
+        app.radio(key="main_section").set_value("Агент").run(timeout=20)
+        self.assertEqual(app.selectbox(key="agent_job_select").value, second)
+        self.assertEqual(app.text_area(key="agent_job_request_" + second).value, "Saved request")
+        self.assertEqual(app.selectbox(key="agent_job_interval_" + second).value, 12)
+        self.assertEqual(app.selectbox(key="agent_job_output_language_" + second).value, "en")
+        self.assertEqual(path.read_bytes(), before)
+        app.radio(key="main_section").set_value("Дополнительно").run(timeout=20)
+        app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
+        app.radio(key="main_section").set_value("Агент").run(timeout=20)
+        self.assertEqual(app.selectbox(key="agent_job_select").value, second)
+        self.button(app, "Delete job").click().run(timeout=20)
+        self.assertIsNone(app.selectbox(key="agent_job_select").value)
+        self.assertIsNone(app.session_state["selected_agent_job_id"])
+        app.selectbox(key="agent_job_select").set_value(first).run(timeout=20)
+        app.radio(key="main_section").set_value("Дополнительно").run(timeout=20)
+        delete_job(self.root, first)
+        app.radio(key="main_section").set_value("Агент").run(timeout=20)
+        self.assertIsNone(app.selectbox(key="agent_job_select").value)
+        self.assertFalse(app.exception, app.exception)
+        self.api.assert_not_called()
+
     def test_legacy_settings_only_prefill_a_paused_new_job(self):
         path = self.root / "data/agent_settings.json"
         path.write_text(json.dumps({"schedules": self.keys, "interval_hours": 12,
