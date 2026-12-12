@@ -492,9 +492,12 @@ def render_project_schedules(fixtures):
     if not names:
         st.info(tr("Нет доступных графиков."))
         return
-    if st.session_state.get("schedule_viewer_project") not in names:
-        st.session_state.pop("schedule_viewer_project", None)
+    if "schedule_viewer_project" not in st.session_state:
+        st.session_state["schedule_viewer_project"] = st.session_state.get("selected_schedule_viewer_id", next(iter(names)))
+    if st.session_state["schedule_viewer_project"] not in names:
+        st.session_state["schedule_viewer_project"] = next(iter(names))
     key = st.selectbox(tr("Проект"), list(names), format_func=names.__getitem__, key="schedule_viewer_project")
+    st.session_state["selected_schedule_viewer_id"] = key
     try:
         schedule = (load_project_server_schedule(fixtures.parent / "project_server" / key.split(":", 1)[1])
                     if key.startswith("project_server:") else load_project_schedule(fixtures / key))

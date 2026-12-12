@@ -259,6 +259,28 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         ui.render_knowledge_base.assert_called_with(self.root)
         self.api.assert_not_called()
 
+    def test_viewer_choice_survives_section_navigation_and_unavailable_selection(self):
+        app = self.app()
+        app.radio(key="main_section").set_value("Дополнительно").run(timeout=20)
+        selected = "project_server:" + SERVER_ID
+        app.selectbox(key="schedule_viewer_project").set_value(selected).run(timeout=20)
+        self.assertEqual(app.session_state["selected_schedule_viewer_id"], selected)
+        app.run(timeout=20)
+        self.assertEqual(app.selectbox(key="schedule_viewer_project").value, selected)
+        app.radio(key="main_section").set_value("Агент").run(timeout=20)
+        self.assertEqual(app.session_state["selected_schedule_viewer_id"], selected)
+        app.radio(key="main_section").set_value("Дополнительно").run(timeout=20)
+        self.assertEqual(app.selectbox(key="schedule_viewer_project").value, selected)
+        self.assertEqual(app.dataframe[0].value.iloc[0]["Наименование"], "Work 2")
+        with patch.object(ui, "schedule_options", return_value={"schedule_01": "Project 1"}):
+            app.run(timeout=20)
+            self.assertEqual(app.selectbox(key="schedule_viewer_project").value, "schedule_01")
+            self.assertEqual(app.session_state["selected_schedule_viewer_id"], "schedule_01")
+            self.assertEqual(app.dataframe[0].value.iloc[0]["Наименование"], "Work 1")
+        self.assertFalse(app.exception, app.exception)
+        self.api.assert_not_called()
+        self.rag.assert_not_called()
+
 
 class ScheduleRowsTest(unittest.TestCase):
     def test_interval_labels(self):
