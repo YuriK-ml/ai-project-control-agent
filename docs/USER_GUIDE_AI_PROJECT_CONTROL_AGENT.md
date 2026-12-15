@@ -4,7 +4,7 @@
 
 ## 1. Как войти
 
-1. Откройте в браузере **https://aiprgctrl.korobkovhub.ru/**.
+1. Откройте в браузере **https://aiprjctrl.korobkovhub.ru/**.
 2. Введите логин и пароль, полученные от владельца системы.
 3. Откроется веб-приложение **AI Project Control Agent**.
 
