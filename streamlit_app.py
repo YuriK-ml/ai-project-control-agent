@@ -537,7 +537,8 @@ def main() -> None:
     st.set_page_config(page_title="AI Project Control Agent")
     st.title("AI Project Control Agent")
     st.caption(tr("Интеллектуальный контроль исполнения проектов"))
-    st.image(str(project_root / "assets/project_control_hero.png"), width="stretch")
+    banner = "project_control_hero_en.png" if language() == "EN" else "project_control_hero.png"
+    st.image(str(project_root / "assets" / banner), width="stretch")
     navigation, locale = st.columns([5, 1], gap="small", vertical_alignment="center")
     with navigation:
         section = st.radio(tr("Раздел"), ("Агент", "Дополнительно"), horizontal=True,

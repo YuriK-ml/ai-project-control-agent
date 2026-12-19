@@ -18,6 +18,20 @@ from src.mail.recipients import save_recipient
 class AgentLocalizationTest(unittest.TestCase):
     setUp = settings_fixture.AgentSettingsInterfaceTest.setUp
 
+    def test_banner_follows_ui_language_without_actions(self):
+        with patch.object(ui.st, "image") as image:
+            app = self.app()
+            for value, filename in (("RU", "project_control_hero.png"),
+                                    ("EN", "project_control_hero_en.png"),
+                                    ("RU", "project_control_hero.png")):
+                app.selectbox(key="ui_language").set_value(value).run(timeout=20)
+                image.assert_called_with(str(self.root / "assets" / filename), width="stretch")
+                self.assertFalse(app.exception, app.exception)
+                self.assertEqual(len([h for h in app.title if h.value == "AI Project Control Agent"]), 1)
+        self.api.assert_not_called()
+        self.rag.assert_not_called()
+        self.generate.assert_not_called()
+
     def app(self):
         app = AppTest.from_string("import streamlit_app as ui\nui.main()").run(timeout=20)
         self.assertFalse(app.exception, app.exception)
