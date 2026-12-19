@@ -18,6 +18,24 @@ def is_editable(letter):
     return letter["state"] in EDITABLE_STATES or (letter["state"] == "send_failed" and can_retry(letter["send_attempt"]))
 
 
+def check_replaceable(actions):
+    if any(letter["state"] in {"sending", "send_unknown"} or (
+        letter["state"] == "send_failed" and not can_retry(letter["send_attempt"]))
+        for letter in actions["letters"]):
+        raise RuntimeError("Отправка выполняется или её результат неизвестен. Сначала проверьте состояние отправки.")
+
+
+def _check_current_drafts(run, drafts, directory):
+    # Default production storage: reject stale forms after regeneration/deletion.
+    # Explicit directory callers can supply standalone drafts (existing Python API).
+    if directory is None:
+        from src.agent.letters import _letter_path, load_letters
+        if _letter_path(run).with_suffix(".lock").exists():
+            raise RuntimeError("Письма по этому анализу уже готовятся. Повторите просмотр позже.")
+        if load_letters(run) != drafts:
+            raise RuntimeError("Комплект писем изменился. Обновите просмотр перед новым действием.")
+
+
 def _check_attempt(attempt):
     required = {"started_at", "finished_at", "result", "error_type"}
     if not isinstance(attempt, dict) or set(attempt) not in (required, required | {"stage", "retry_allowed"}):
@@ -155,6 +173,7 @@ def record_decision(run, drafts, version_id, subject, body, recipient_id, decisi
         raise ValueError("Используйте явное согласование для отправки.")
     path = run_path(run["run_id"], directory if directory is not None else ACTIONS_DIRECTORY)
     with file_lock(path):
+        _check_current_drafts(run, drafts, directory)
         value = load_actions(run, drafts, directory=path.parent)
         letter = _edit(value, version_id, subject, body, recipient_id, recipients_path)
         _keep_previous_attempt(letter)
@@ -167,6 +186,7 @@ def approve_and_send(run, drafts, version_id, subject, body, recipient_id, *, di
     """The caller must invoke this only for an explicit human 'approve and send' action."""
     path = run_path(run["run_id"], directory if directory is not None else ACTIONS_DIRECTORY)
     with file_lock(path):
+        _check_current_drafts(run, drafts, directory)
         value = load_actions(run, drafts, directory=path.parent)
         existing = next((l for l in value["letters"] if l["version_id"] == version_id), None)
         if existing is not None and existing["state"] == "sent":

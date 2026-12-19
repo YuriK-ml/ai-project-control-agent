@@ -5,6 +5,22 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Сгенерировать письма заново": "Regenerate letters",
+    "Подтвердить повторную генерацию": "Confirm regeneration",
+    "Отмена": "Cancel",
+    "Предыдущие черновики и сохранённые решения будут удалены. Новые письма не будут отправлены автоматически.":
+        "Previous drafts and saved decisions will be deleted. New letters will not be sent automatically.",
+    "Повторная генерация недоступна: проверьте сохранённое состояние отправки.":
+        "Regeneration is unavailable: check the saved sending status.",
+    "Повторная генерация не выполнена. Прежние письма и решения сохранены.":
+        "Regeneration failed. Previous letters and decisions have been preserved.",
+    "Управление отчётами": "Manage reports", "Выбрать все": "Select all", "Снять выделение": "Clear selection",
+    "Удалить выбранные ({count})": "Delete selected ({count})",
+    "Отчётов к удалению: {count}. Отчёты, письма и решения будут удалены окончательно.":
+        "Reports to delete: {count}. Reports, letters and decisions will be permanently deleted.",
+    "Подтвердить удаление": "Confirm deletion",
+    "Не удалось удалить отчёты. Обновите список и проверьте доступность файлов и состояние отправки.":
+        "Could not delete reports. Refresh the list and check file availability and sending status.",
     "Архивный анализ": "Archived analysis",
     "Использовано {used} из {limit} запусков. Осталось {remaining}": "Used {used} of {limit} runs. Remaining: {remaining}",
     "Суточный лимит исчерпан. Задания приостановлены; после смены суток включите их вручную.":

@@ -1,6 +1,8 @@
 import json
 import os
+from contextlib import contextmanager
 from datetime import date, datetime, timezone
+from tempfile import NamedTemporaryFile
 from pathlib import Path
 from typing import Optional, TypedDict
 from uuid import UUID
@@ -118,13 +120,9 @@ def load_letters(run: dict, *, directory: Optional[Path] = None) -> Optional[dic
         raise RuntimeError("Сохранённые письма повреждены или не соответствуют анализу. Файл не изменён.") from None
 
 
-def generate_letters(run: dict, *, directory: Optional[Path] = None) -> dict:
-    """One explicitly requested draft set per saved analysis; no source-data access."""
-    existing = load_letters(run, directory=directory)
-    if existing is not None:
-        return existing
-    names = _project_names(run)
-    path = _letter_path(run, directory)
+@contextmanager
+def _draft_lock(path):
+    """Keep the existing exclusive generation marker shared with archive deletion."""
     path.parent.mkdir(parents=True, exist_ok=True)
     lock = path.with_suffix(".lock")
     try:
@@ -133,30 +131,87 @@ def generate_letters(run: dict, *, directory: Optional[Path] = None) -> dict:
         raise RuntimeError("Письма по этому анализу уже готовятся. Повторите просмотр позже.") from None
     try:
         with handle:
-            # Another completed request may have published drafts before we acquired the lock.
-            existing = load_letters(run, directory=directory)
-            if existing is not None:
-                return existing
-            response = _request_letters(run, names)
-            result = {
-                "run_id": run["run_id"], "prepared_at": datetime.now(timezone.utc).isoformat(),
-                "model": MODEL, "metrics": {"input_tokens": None, "output_tokens": None, "total_tokens": None},
-                "letters": response["letters"],
-            }
-            record_usage(result["metrics"], response["response"])
-            result = _safe_value(result)
-            temporary = path.with_suffix(".json.tmp")
-            try:
-                with temporary.open("w", encoding="utf-8") as file:
-                    file.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
-                    file.flush()
-                    os.fsync(file.fileno())
-                temporary.replace(path)
-            finally:
-                temporary.unlink(missing_ok=True)
-            return result
+            yield
     finally:
         lock.unlink(missing_ok=True)
+
+
+def generate_letters(run: dict, *, directory: Optional[Path] = None) -> dict:
+    """One explicitly requested draft set per saved analysis; no source-data access."""
+    existing = load_letters(run, directory=directory)
+    if existing is not None:
+        return existing
+    return _generate_letters(run, directory=directory)
+
+
+def regenerate_letters(run: dict, *, directory=None, actions_directory=None, expected_prepared_at=None) -> dict:
+    """Replace drafts and decisions only after an explicitly confirmed request."""
+    return _generate_letters(run, directory=directory, actions_directory=actions_directory, replace=True,
+                             expected_prepared_at=expected_prepared_at)
+
+
+def _generate_letters(run, *, directory, actions_directory=None, replace=False, expected_prepared_at=None):
+    from src.mail.actions import ACTIONS_DIRECTORY, _initial, load_actions, check_replaceable
+    from src.mail.storage import file_lock, run_path, write_json
+
+    names = _project_names(run)
+    path = _letter_path(run, directory)
+    action_path = run_path(run["run_id"], actions_directory if actions_directory is not None else (
+        ACTIONS_DIRECTORY if directory is None else path.parent.parent / "letter_actions"))
+    with _draft_lock(path), file_lock(action_path):
+        # Recheck under both generation and SMTP/decision locks.
+        existing = load_letters(run, directory=directory)
+        if existing is not None and not replace:
+            return existing
+        if replace:
+            if existing is None:
+                raise RuntimeError("Сохранённые письма не найдены. Обновите просмотр.")
+            if expected_prepared_at is not None and existing["prepared_at"] != expected_prepared_at:
+                raise RuntimeError("Комплект писем изменился. Обновите просмотр перед новым действием.")
+            check_replaceable(load_actions(run, existing, directory=action_path.parent))
+        if directory is None:
+            # A stale browser must not recreate letters for a deleted report.
+            from src.agent.trace import load_run
+            load_run(path.parent.parent / "analysis_runs" / path.name)
+        response = _request_letters(run, names)
+        result = {
+            "run_id": run["run_id"], "prepared_at": datetime.now(timezone.utc).isoformat(),
+            "model": MODEL, "metrics": {"input_tokens": None, "output_tokens": None, "total_tokens": None},
+            "letters": response["letters"],
+        }
+        record_usage(result["metrics"], response["response"])
+        result = _safe_value(result)
+        temporary = path.with_suffix(".json.tmp")
+        rollback = None
+        actions_published = False
+        try:
+            with temporary.open("w", encoding="utf-8") as file:
+                file.write(json.dumps(result, ensure_ascii=False, separators=(",", ":")))
+                file.flush()
+                os.fsync(file.fileno())
+            if replace:
+                if action_path.exists():
+                    # Temporary rollback only, not a retained version/history.
+                    with NamedTemporaryFile(dir=action_path.parent, suffix=".tmp", delete=False) as file:
+                        rollback = Path(file.name)
+                        file.write(action_path.read_bytes())
+                        file.flush()
+                        os.fsync(file.fileno())
+                write_json(action_path, _initial(run, result))
+                actions_published = True
+            temporary.replace(path)
+        except Exception:
+            if actions_published:
+                if rollback is not None:
+                    os.replace(rollback, action_path)
+                else:
+                    action_path.unlink(missing_ok=True)
+            raise
+        finally:
+            temporary.unlink(missing_ok=True)
+            if rollback is not None:
+                rollback.unlink(missing_ok=True)
+        return result
 
 
 def _request_letters(run, names):

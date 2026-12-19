@@ -10,12 +10,12 @@ from src.adapters.project_server.adapter import (
     load_schedule_names as load_project_server_names,
     load_project_schedule as load_project_server_schedule,
 )
-from src.agent.letters import generate_letters, load_letters
+from src.agent.letters import generate_letters, regenerate_letters, load_letters
 from src.agent.result import replace_version_ids
-from src.agent.trace import list_runs
+from src.agent.trace import list_runs, delete_runs
 from src.agent.settings import load_settings
 from src.agent.scheduler import save_job, delete_job, load_state, run_due, daily_usage, DAILY_RUN_LIMIT
-from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable
+from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable, check_replaceable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
 from ui_localization import tr, language, display_time as format_moscow_time
@@ -171,6 +171,37 @@ def render_letters(run: dict) -> None:
             st.error(tr("Не удалось подготовить письма. Результаты анализа сохранены. Повторите попытку."))
             return
     if saved is not None:
+        confirm_key = "letters_regenerate_confirm_" + run["run_id"]
+        try:
+            check_replaceable(load_actions(run, saved))
+            replace_allowed = True
+        except (ValueError, RuntimeError, OSError):
+            replace_allowed = False
+        if st.button(tr("Сгенерировать письма заново"), key="letters_regenerate_" + run["run_id"],
+                     disabled=not replace_allowed):
+            st.session_state[confirm_key] = saved["prepared_at"]
+        if not replace_allowed:
+            st.caption(tr("Повторная генерация недоступна: проверьте сохранённое состояние отправки."))
+        if confirm_key in st.session_state:
+            if st.session_state[confirm_key] != saved["prepared_at"]:
+                st.session_state.pop(confirm_key)
+            else:
+                st.warning(tr("Предыдущие черновики и сохранённые решения будут удалены. Новые письма не будут отправлены автоматически."))
+                if st.button(tr("Подтвердить повторную генерацию"), key="letters_regenerate_apply_" + run["run_id"],
+                             disabled=not replace_allowed):
+                    try:
+                        with st.spinner(tr("Подготавливаются черновики писем...")):
+                            regenerate_letters(run, expected_prepared_at=saved["prepared_at"])
+                        for key in list(st.session_state):
+                            if key.startswith(("mail_subject_", "mail_body_", "mail_recipient_")) and run["run_id"] in key:
+                                del st.session_state[key]
+                        st.session_state.pop(confirm_key, None)
+                        st.rerun()
+                    except Exception:
+                        st.error(tr("Повторная генерация не выполнена. Прежние письма и решения сохранены."))
+                if st.button(tr("Отмена"), key="letters_regenerate_cancel_" + run["run_id"]):
+                    st.session_state.pop(confirm_key, None)
+                    st.rerun()
         st.caption(tr("Подготовлены: ") + format_moscow_time(saved.get("prepared_at")))
         render_letter_actions(run, saved)
 
@@ -223,7 +254,7 @@ def render_letter_actions(run, drafts):
               "send_unknown": tr("Результат отправки неопределён. Требуется ручная проверка; повторная отправка заблокирована")}
     for letter in actions["letters"]:
         version = letter["version_id"]
-        key = run["run_id"] + "_" + version
+        key = run["run_id"] + "_" + drafts["prepared_at"] + "_" + version
         st.subheader(names[version])
         st.caption(tr("Источник: ") + {"planr": "PLAN-R", "project_server": "Microsoft Project Server"}.get(sources[version], tr("не сохранён")))
         editable = is_editable(letter)
@@ -272,6 +303,39 @@ def render_letter_actions(run, drafts):
                 st.error(tr("Действие не завершено. Обновите просмотр и проверьте сохранённое состояние; не повторяйте отправку при неопределённом результате."))
 
 
+def render_report_management(directory, labels):
+    with st.expander(tr("Управление отчётами"), expanded=False):
+        if st.button(tr("Выбрать все"), key="reports_select_all"):
+            for run_id in labels:
+                st.session_state["report_delete_" + run_id] = True
+        if st.button(tr("Снять выделение"), key="reports_select_none"):
+            for run_id in labels:
+                st.session_state["report_delete_" + run_id] = False
+        selected = [run_id for run_id, label in labels.items()
+                    if st.checkbox(label, key="report_delete_" + run_id)]
+        pending = st.session_state.get("reports_delete_pending")
+        if pending is not None and pending != selected:
+            st.session_state.pop("reports_delete_pending", None)
+        if st.button(tr("Удалить выбранные ({count})", count=len(selected)), key="reports_delete",
+                     disabled=not selected):
+            st.session_state["reports_delete_pending"] = selected
+        if st.session_state.get("reports_delete_pending"):
+            st.warning(tr("Отчётов к удалению: {count}. Отчёты, письма и решения будут удалены окончательно.", count=len(selected)))
+            if st.button(tr("Подтвердить удаление"), key="reports_delete_confirm"):
+                try:
+                    delete_runs(selected, directory)
+                    st.session_state.pop("reports_delete_pending", None)
+                    st.session_state.pop("report_run_id", None)
+                    for run_id in selected:
+                        st.session_state.pop("report_delete_" + run_id, None)
+                    st.rerun()
+                except (ValueError, RuntimeError, OSError):
+                    st.error(tr("Не удалось удалить отчёты. Обновите список и проверьте доступность файлов и состояние отправки."))
+            if st.button(tr("Отмена"), key="reports_delete_cancel"):
+                st.session_state.pop("reports_delete_pending", None)
+                st.rerun()
+
+
 def render_archive(directory: Path) -> None:
     scroll_to_start = st.session_state.pop("scroll_to_job_report", False)
     st.header(tr("Отчёты"), anchor="job-report-start")
@@ -290,6 +354,7 @@ def render_archive(directory: Path) -> None:
     if st.session_state.get("report_run_id") not in by_id:
         st.session_state.pop("report_run_id", None)
     labels = {run_id: label(run_id) for run_id in by_id}
+    render_report_management(directory, labels)
     selected = st.selectbox(tr("Отчёт"), list(by_id), format_func=labels.__getitem__, key="report_run_id")
     render_analysis_run(by_id[selected])
     if scroll_to_start:

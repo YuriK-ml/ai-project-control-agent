@@ -49,7 +49,8 @@ class AnalysisArchiveTest(unittest.TestCase):
     def test_atomic_failure_does_not_leave_partial_json(self):
         with patch.object(Path,"replace",side_effect=OSError("Cannot replace")):
             with self.assertRaises(OSError):save_run(self.run_record(),self.directory)
-        self.assertEqual(list(self.directory.iterdir()),[])
+        self.assertEqual(list(self.directory.glob("*.json")),[])
+        self.assertEqual(list(self.directory.glob("*.tmp")),[])
 
     def test_corrupt_files_are_isolated_and_valid_runs_newest_first(self):
         older=self.run_record();older["started_at"]="2026-11-14T00:00:00+00:00"
@@ -99,7 +100,7 @@ class AnalysisArchiveTest(unittest.TestCase):
             ui.main()
         for unused in (names,load,analyze,agent,letters,api,search):unused.assert_not_called()
         st.markdown.assert_any_call(value["management_result"]["summary"])
-        st.button.assert_called_once_with("Подготовить письма",key="letters_"+value["run_id"]);st.dataframe.assert_not_called()
+        st.button.assert_any_call("Подготовить письма",key="letters_"+value["run_id"]);st.dataframe.assert_not_called()
         self.assertEqual(listing.call_args.args[0].name,"analysis_runs")
         label=st.selectbox.call_args.kwargs["format_func"](value["run_id"])
         self.assertIn("Архивный анализ",label)

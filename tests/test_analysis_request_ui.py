@@ -75,7 +75,8 @@ class ReportPresentationTest(unittest.TestCase):
         self.generate.assert_called_once_with(self.run)
         for _ in range(3):
             self.render()
-            self.st.button.assert_not_called()
+            self.st.button.assert_called_once_with('Сгенерировать письма заново',
+                key='letters_regenerate_' + self.run['run_id'], disabled=True)
             self.mail.assert_called_with(self.run, self.letter_sets[self.run['run_id']])
         self.generate.assert_called_once()
 

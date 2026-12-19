@@ -3,6 +3,7 @@ import logging
 import os
 import re
 import math
+from contextlib import ExitStack
 from datetime import date, datetime, timezone
 from pathlib import Path
 from typing import Optional
@@ -88,14 +89,16 @@ def save_run(data, directory):
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / (data["run_id"] + ".json")
     temporary = path.with_suffix(".json.tmp")
-    try:
-        with temporary.open("w", encoding="utf-8") as file:
-            file.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
-            file.flush()
-            os.fsync(file.fileno())
-        temporary.replace(path)
-    finally:
-        temporary.unlink(missing_ok=True)
+    from src.mail.storage import file_lock
+    with file_lock(path):
+        try:
+            with temporary.open("w", encoding="utf-8") as file:
+                file.write(json.dumps(data, ensure_ascii=False, separators=(",", ":")))
+                file.flush()
+                os.fsync(file.fileno())
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
     return data
 
 
@@ -219,6 +222,34 @@ def list_runs(directory: Path) -> tuple[list[dict], list[str]]:
             errors.append(path.name)
     runs.sort(key=lambda run: datetime.fromisoformat(run["started_at"]), reverse=True)
     return runs, errors
+
+
+def delete_runs(run_ids, directory, *, letters_directory=None, actions_directory=None):
+    """Explicit archive deletion; acquire every lock before removing any file."""
+    from src.agent.letters import _draft_lock
+    from src.mail.storage import file_lock, run_path
+
+    directory = Path(directory)
+    run_ids = sorted(set(run_ids))
+    letters_directory = Path(letters_directory) if letters_directory is not None else directory.parent / "analysis_letters"
+    actions_directory = Path(actions_directory) if actions_directory is not None else directory.parent / "letter_actions"
+    targets = []
+    with ExitStack() as locks:
+        for run_id in run_ids:
+            path = run_path(run_id, directory)
+            letters_path = run_path(run_id, letters_directory)
+            actions_path = run_path(run_id, actions_directory)
+            locks.enter_context(file_lock(path))
+            locks.enter_context(_draft_lock(letters_path))
+            locks.enter_context(file_lock(actions_path))
+            for candidate in (path, letters_path, actions_path):
+                if candidate.is_symlink() or candidate.with_suffix(".json.tmp").exists():
+                    raise RuntimeError("Файлы отчёта сейчас недоступны для удаления. Повторите просмотр позже.")
+            load_run(path)
+            targets.extend((letters_path, actions_path, path))
+        for path in targets:
+            path.unlink(missing_ok=True)
+    return len(run_ids)
 
 
 class RunTrace:

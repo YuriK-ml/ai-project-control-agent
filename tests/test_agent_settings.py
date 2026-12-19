@@ -162,7 +162,7 @@ class AgentSettingsInterfaceTest(unittest.TestCase):
         self.assertTrue(any(h.value == "Управленческий отчёт" for h in app.header))
         self.assertEqual(app.radio[0].value, "Дополнительно")
         self.assertEqual([tab.label for tab in app.tabs], ["Отчёты", "Графики проектов", "База знаний (RAG)"])
-        self.assertFalse(app.expander)
+        self.assertEqual([e.label for e in app.expander], ["Управление отчётами"])
         reopened = self.app()
         reopened.radio[0].set_value("Дополнительно").run(timeout=20)
         self.assertFalse(reopened.exception, reopened.exception)
