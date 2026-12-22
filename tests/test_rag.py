@@ -126,7 +126,7 @@ class RagTest(unittest.TestCase):
         ui = importlib.util.module_from_spec(spec)
         with patch.dict(sys.modules, {"streamlit": st}):
             spec.loader.exec_module(ui)
-        with patch("src.rag.index.VectorIndex") as factory, patch(
+        with patch("ui_access.current_role", return_value="full"), patch("src.rag.index.VectorIndex") as factory, patch(
             "src.rag.search.search"
         ) as retrieve:
             index = factory.return_value

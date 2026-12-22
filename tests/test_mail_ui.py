@@ -57,6 +57,9 @@ class MailInterfaceTest(unittest.TestCase):
         self.draft_path.write_text(json.dumps(self.drafts), encoding="utf-8")
 
     def setUp(self):
+        role = patch("ui_access.current_role", return_value="full")
+        role.start()
+        self.addCleanup(role.stop)
         temporary = tempfile.TemporaryDirectory(); self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name); self.book = self.root / "recipients.json"
         self.actions = self.root / "actions"; self.letters = self.root / "letters"

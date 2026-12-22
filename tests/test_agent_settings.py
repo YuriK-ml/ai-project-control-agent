@@ -24,6 +24,9 @@ SERVER_ID = "00000000-0000-4000-8000-000000000001"
 
 class AgentSettingsInterfaceTest(unittest.TestCase):
     def setUp(self):
+        role = patch("ui_access.current_role", return_value="full")
+        role.start()
+        self.addCleanup(role.stop)
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
         self.root = Path(temporary.name)

@@ -18,3 +18,4 @@ __pycache__/
 /data/agent_schedule_state.json
 /data/agent_settings.*.tmp
 /data/agent_schedule_state.*.tmp
+/config/user_roles.json

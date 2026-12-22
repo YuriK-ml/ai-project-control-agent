@@ -20,6 +20,9 @@ from report_helpers import schedules, report, issue
 
 class AnalysisArchiveTest(unittest.TestCase):
     def setUp(self):
+        role = patch("ui_access.current_role", return_value="full")
+        role.start()
+        self.addCleanup(role.stop)
         temporary=tempfile.TemporaryDirectory();self.addCleanup(temporary.cleanup)
         self.directory=Path(temporary.name);self.schedules=schedules();self.day=date(2026,11,14)
         self.findings={s.version_id:check_schedule_actuality(s.items,self.day) for s in self.schedules}
@@ -100,7 +103,7 @@ class AnalysisArchiveTest(unittest.TestCase):
             ui.main()
         for unused in (names,load,analyze,agent,letters,api,search):unused.assert_not_called()
         st.markdown.assert_any_call(value["management_result"]["summary"])
-        st.button.assert_any_call("Подготовить письма",key="letters_"+value["run_id"]);st.dataframe.assert_not_called()
+        st.button.assert_any_call("Подготовить письма",key="letters_"+value["run_id"],disabled=False);st.dataframe.assert_not_called()
         self.assertEqual(listing.call_args.args[0].name,"analysis_runs")
         label=st.selectbox.call_args.kwargs["format_func"](value["run_id"])
         self.assertIn("Архивный анализ",label)

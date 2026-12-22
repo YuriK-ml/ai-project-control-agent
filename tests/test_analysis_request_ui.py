@@ -18,6 +18,7 @@ class ReportPresentationTest(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
         self.addCleanup(self.stack.close)
+        self.stack.enter_context(patch("ui_access.current_role", return_value="full"))
         self.st = MagicMock()
         self.st.session_state = {}
         self.st.button.return_value = False
@@ -51,7 +52,7 @@ class ReportPresentationTest(unittest.TestCase):
             with patch.object(self.ui, 'render_management_result') as display:
                 self.render()
                 display.assert_called_once_with(self.run['management_result'])
-                self.st.button.assert_called_once_with('Подготовить письма', key='letters_' + self.run['run_id'])
+                self.st.button.assert_called_once_with('Подготовить письма', key='letters_' + self.run['run_id'], disabled=False)
         self.generate.assert_not_called()
 
     def test_scroll_to_report_is_one_shot_and_only_requested_by_open_button(self):

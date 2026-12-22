@@ -5,6 +5,14 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Доступ запрещён: имя авторизованного пользователя не подтверждено сервером.":
+        "Access denied: the server has not confirmed an authenticated user.",
+    "Режим просмотра — изменение данных недоступно": "Read-only mode — changes are unavailable",
+    "Сохранённых заданий пока нет.": "No saved control jobs yet.",
+    "Сохранённый индекс: {availability}": "Saved index: {availability}",
+    "найден": "found", "не найден": "not found",
+    "Поиск и обновление базы знаний недоступны в режиме просмотра. Сохранённые нормативные выводы доступны в отчётах.":
+        "Knowledge base search and updates are unavailable in read-only mode. Saved regulatory findings remain available in reports.",
     "Сгенерировать письма заново": "Regenerate letters",
     "Подтвердить повторную генерацию": "Confirm regeneration",
     "Отмена": "Cancel",

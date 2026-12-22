@@ -197,7 +197,7 @@ class TranslationCoverageTest(unittest.TestCase):
 
     def test_rag_labels_errors_and_results_are_separate(self):
         code = 'import streamlit as st\nfrom pathlib import Path\nimport streamlit_app as ui\nst.session_state["ui_language"]="EN"\nui.render_knowledge_base(Path("unused"))'
-        with patch("src.rag.index.VectorIndex") as factory, patch("src.rag.search.search") as search:
+        with patch("ui_access.current_role", return_value="full"), patch("src.rag.index.VectorIndex") as factory, patch("src.rag.search.search") as search:
             factory.return_value.stats.return_value = {"available": True, "chunks": 3, "documents": 1}
             search.return_value = [{"source": "Регламент.docx", "text": "Исходный нормативный фрагмент"}]
             app = AppTest.from_string(code).run(timeout=20)

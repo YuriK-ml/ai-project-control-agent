@@ -4,6 +4,7 @@ from time import monotonic
 import streamlit as st
 import pandas as pd
 from dotenv import load_dotenv
+import ui_access as access
 
 from src.adapters.planr.adapter import SCHEDULE_NAMES, load_schedule_names, load_project_schedule
 from src.adapters.project_server.adapter import (
@@ -23,6 +24,15 @@ from ui_localization import tr, language, display_time as format_moscow_time
 
 def render_knowledge_base(project_root: Path) -> None:
     with st.expander(tr("База знаний (RAG)")):
+        if not access.can_modify():
+            # PersistentClient may write even during a stats request. Do not open it.
+            present = (project_root / "data/chroma_db/active.json").is_file()
+            st.caption(tr("Сохранённый индекс: {availability}", availability=tr("найден" if present else "не найден")))
+            st.info(tr("Поиск и обновление базы знаний недоступны в режиме просмотра. Сохранённые нормативные выводы доступны в отчётах."))
+            st.button(tr("Построить индекс"), key="rag_build", disabled=True)
+            st.text_input(tr("Запрос к нормативным документам"), key="rag_query", disabled=True)
+            st.button(tr("Найти в документах"), key="rag_search", disabled=True)
+            return
         try:
             from src.rag.index import VectorIndex
             from src.rag.search import search
@@ -34,6 +44,7 @@ def render_knowledge_base(project_root: Path) -> None:
             return
         if st.button(tr("Построить индекс"), key="rag_build"):
             try:
+                access.require_modify()
                 with st.spinner(tr("Индексируются нормативные документы...")):
                     stats = index.build(project_root / "data/documents")
                 st.success(
@@ -49,6 +60,7 @@ def render_knowledge_base(project_root: Path) -> None:
         query = st.text_input(tr("Запрос к нормативным документам"), key="rag_query")
         if st.button(tr("Найти в документах"), key="rag_search"):
             try:
+                access.require_modify()
                 with st.spinner(tr("Поиск нормативных фрагментов...")):
                     results = search(index, query)
                 if not results:
@@ -162,8 +174,9 @@ def render_letters(run: dict) -> None:
     except Exception:
         st.error(tr("Не удалось прочитать сохранённые письма. Файл писем и исходный анализ не изменены."))
         return
-    if saved is None and st.button(tr("Подготовить письма"), key="letters_" + run["run_id"]):
+    if saved is None and st.button(tr("Подготовить письма"), key="letters_" + run["run_id"], disabled=not access.can_modify()):
         try:
+            access.require_modify()
             with st.spinner(tr("Подготавливаются черновики писем...")):
                 saved = generate_letters(run)
             st.rerun()
@@ -178,7 +191,7 @@ def render_letters(run: dict) -> None:
         except (ValueError, RuntimeError, OSError):
             replace_allowed = False
         if st.button(tr("Сгенерировать письма заново"), key="letters_regenerate_" + run["run_id"],
-                     disabled=not replace_allowed):
+                     disabled=not replace_allowed or not access.can_modify()):
             st.session_state[confirm_key] = saved["prepared_at"]
         if not replace_allowed:
             st.caption(tr("Повторная генерация недоступна: проверьте сохранённое состояние отправки."))
@@ -188,8 +201,9 @@ def render_letters(run: dict) -> None:
             else:
                 st.warning(tr("Предыдущие черновики и сохранённые решения будут удалены. Новые письма не будут отправлены автоматически."))
                 if st.button(tr("Подтвердить повторную генерацию"), key="letters_regenerate_apply_" + run["run_id"],
-                             disabled=not replace_allowed):
+                             disabled=not replace_allowed or not access.can_modify()):
                     try:
+                        access.require_modify()
                         with st.spinner(tr("Подготавливаются черновики писем...")):
                             regenerate_letters(run, expected_prepared_at=saved["prepared_at"])
                         for key in list(st.session_state):
@@ -215,6 +229,8 @@ def render_recipient_directory():
     with st.expander(tr("Справочник адресатов"), expanded=False):
         if recipients:
             st.dataframe([{"ФИО": r["name"], "Email": r["email"]} for r in recipients], hide_index=True, column_config={"ФИО": tr("ФИО")})
+        if not access.can_modify():
+            return recipients
         by_id = {r["id"]: r for r in recipients}
         selected = st.selectbox(tr("Запись справочника"), [None] + list(by_id), key="mail_directory_edit",
                                 format_func=lambda key, empty=tr("Новый адресат"): empty if key is None else by_id[key]["name"])
@@ -224,6 +240,7 @@ def render_recipient_directory():
         email = st.text_input("Email", value=current["email"], key="mail_directory_email_" + suffix)
         if st.button(tr("Сохранить адресата"), key="mail_directory_save"):
             try:
+                access.require_modify()
                 save_recipient(name, email, recipient_id=selected)
                 st.rerun()
             except (ValueError, RuntimeError, OSError):
@@ -237,11 +254,13 @@ def render_letter_actions(run, drafts):
     except (ValueError, RuntimeError, OSError) as error:
         st.error(tr(str(error)))
         return
-    recipients = render_recipient_directory()
+    writable = access.can_modify()
+    recipients = render_recipient_directory() if writable else []
     by_id = {r["id"]: r for r in recipients}
     try:
-        smtp_settings()
-        smtp_ready = True
+        if writable:
+            smtp_settings()
+        smtp_ready = writable
     except ValueError as error:
         smtp_ready = False
         st.info(tr("Отправка недоступна. ") + tr(str(error)) + tr(" Просмотр и сохранение решений доступны."))
@@ -271,7 +290,7 @@ def render_letter_actions(run, drafts):
                 st.caption(tr("Результат зафиксирован: ") + format_moscow_time(attempt["finished_at"]))
             if attempt["error_type"]:
                 st.caption(tr("Тип ошибки: ") + attempt["error_type"])
-        if not editable:
+        if not editable or not writable:
             if letter["recipient_id"]:
                 st.text(tr("Адресат: ") + letter["recipient_name"] + " — " + letter["recipient_email"])
             st.code(tr("Тема: {subject}\n\n{body}", subject=letter["subject"], body=letter["body"]), language=None, wrap_lines=True)
@@ -294,6 +313,7 @@ def render_letter_actions(run, drafts):
                                  disabled=not smtp_ready or selected is None or not subject.strip() or not body.strip())
         if deferred or rejected or approved:
             try:
+                access.require_modify()
                 if approved:
                     approve_and_send(run, drafts, version, subject, body, selected)
                 else:
@@ -304,25 +324,27 @@ def render_letter_actions(run, drafts):
 
 
 def render_report_management(directory, labels):
+    writable = access.can_modify()
     with st.expander(tr("Управление отчётами"), expanded=False):
-        if st.button(tr("Выбрать все"), key="reports_select_all"):
+        if st.button(tr("Выбрать все"), key="reports_select_all", disabled=not writable):
             for run_id in labels:
                 st.session_state["report_delete_" + run_id] = True
-        if st.button(tr("Снять выделение"), key="reports_select_none"):
+        if st.button(tr("Снять выделение"), key="reports_select_none", disabled=not writable):
             for run_id in labels:
                 st.session_state["report_delete_" + run_id] = False
         selected = [run_id for run_id, label in labels.items()
-                    if st.checkbox(label, key="report_delete_" + run_id)]
+                    if st.checkbox(label, key="report_delete_" + run_id, disabled=not writable)]
         pending = st.session_state.get("reports_delete_pending")
         if pending is not None and pending != selected:
             st.session_state.pop("reports_delete_pending", None)
         if st.button(tr("Удалить выбранные ({count})", count=len(selected)), key="reports_delete",
-                     disabled=not selected):
+                     disabled=not selected or not writable):
             st.session_state["reports_delete_pending"] = selected
         if st.session_state.get("reports_delete_pending"):
             st.warning(tr("Отчётов к удалению: {count}. Отчёты, письма и решения будут удалены окончательно.", count=len(selected)))
-            if st.button(tr("Подтвердить удаление"), key="reports_delete_confirm"):
+            if st.button(tr("Подтвердить удаление"), key="reports_delete_confirm", disabled=not writable):
                 try:
+                    access.require_modify()
                     delete_runs(selected, directory)
                     st.session_state.pop("reports_delete_pending", None)
                     st.session_state.pop("report_run_id", None)
@@ -378,6 +400,7 @@ def interval_label(hours):
 
 def render_agent_settings(project_root: Path, names: dict) -> None:
     st.header(tr("Настройка и запуск агента"))
+    writable = access.can_modify()
     try:
         settings = load_settings(project_root / "data/agent_settings.json")
         state = load_state(project_root)
@@ -385,6 +408,9 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
         st.error(tr("Не удалось прочитать задания. Обратитесь к администратору."))
         return
     jobs = {job["id"]: job for job in settings["jobs"]}
+    if not writable and not jobs:
+        st.info(tr("Сохранённых заданий пока нет."))
+        return
     usage = daily_usage(state)
     st.caption(tr("Использовано {used} из {limit} запусков. Осталось {remaining}",
                   used=usage["count"], limit=DAILY_RUN_LIMIT, remaining=usage["remaining"]))
@@ -398,10 +424,12 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
         st.session_state["agent_job_select"] = st.session_state.get("selected_agent_job_id", next(iter(jobs), None))
     if st.session_state["agent_job_select"] not in jobs:
         st.session_state["agent_job_select"] = None
+    if not writable and st.session_state["agent_job_select"] is None:
+        st.session_state["agent_job_select"] = next(iter(jobs))
     job_labels = {key: f"{job['name']} · {interval_label(job['interval_hours'])} · "
                   + (tr("Включено") if job["enabled"] else tr("Выключено")) for key, job in jobs.items()}
     job_labels[None] = tr("Новое задание")
-    selected = st.selectbox(tr("Задание контроля"), [None] + list(jobs), key="agent_job_select",
+    selected = st.selectbox(tr("Задание контроля"), ([None] if writable else []) + list(jobs), key="agent_job_select",
                             format_func=job_labels.__getitem__)
     # This non-widget value survives Streamlit's cleanup when Agent is hidden.
     st.session_state["selected_agent_job_id"] = selected
@@ -409,38 +437,42 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
     st.markdown(tr("**Параметры задания**"))
     current = jobs[selected] if selected else settings.get("legacy", {})
     suffix = selected or "new"
+    if not writable:
+        suffix += "_read_only"
     title, timing = st.columns([2, 1])
     with title:
-        name = st.text_input(tr("Название задания"), value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix)
+        name = st.text_input(tr("Название задания"), value=current.get("name", ""), max_chars=200, key="agent_job_name_" + suffix,
+                             disabled=not writable)
     with timing:
         interval_key = "agent_job_interval_" + suffix
         interval = st.selectbox(tr("Периодичность контроля"), (1, 3, 12, 24),
                                 index=0 if interval_key in st.session_state else
                                 (1, 3, 12, 24).index(current.get("interval_hours", 24)),
                                 format_func={hours: interval_label(hours) for hours in (1, 3, 12, 24)}.__getitem__,
-                                key=interval_key)
+                                key=interval_key, disabled=not writable)
     if set(current.get("schedules", [])) - set(names):
         st.warning(tr("Некоторые сохранённые графики недоступны. Проверьте выбор."))
     keys = st.multiselect(tr("Графики"), list(names), default=[key for key in current.get("schedules", []) if key in names],
-                          format_func=names.__getitem__, key="agent_job_schedules_" + suffix)
+                          format_func=names.__getitem__, key="agent_job_schedules_" + suffix, disabled=not writable)
     request = st.text_area(tr("Задача для анализа (необязательно)"), value=current.get("analysis_request", ""),
-                           max_chars=2000, height=100, key="agent_job_request_" + suffix)
+                           max_chars=2000, height=100, key="agent_job_request_" + suffix, disabled=not writable)
     output_language = st.selectbox(tr("Язык отчёта"), ("ru", "en"),
                                    index=("ru", "en").index(current.get("output_language", "ru") if selected
                                                             else language().lower()),
                                    format_func={"ru": "Русский", "en": "English"}.__getitem__,
-                                   key="agent_job_output_language_" + suffix)
+                                   key="agent_job_output_language_" + suffix, disabled=not writable)
     if usage["remaining"] == 0:
         st.session_state["agent_job_enabled_" + suffix] = False
     enabled = st.checkbox(tr("Включено"), value=current["enabled"] if selected else False, key="agent_job_enabled_" + suffix,
-                          disabled=usage["remaining"] == 0,
+                          disabled=usage["remaining"] == 0 or not writable,
                           help=tr("После сохранения включает контроль по расписанию. Снимите флажок и сохраните, чтобы приостановить."))
     st.caption(tr("Для контроля по расписанию включите задание и сохраните. Запуск сейчас использует сохранённые параметры и сегодняшнюю дату."))
     save, start, remove = st.columns(3)
     with save:
-        if st.button(tr("Сохранить задание") if selected else tr("Создать задание"), key="agent_job_save", disabled=not keys or not name.strip(),
+        if st.button(tr("Сохранить задание") if selected else tr("Создать задание"), key="agent_job_save", disabled=not keys or not name.strip() or not writable,
                      help=tr("Сохраняет выбранные графики, периодичность, задачу и состояние контроля. Анализ не запускается.")):
             try:
+                access.require_modify()
                 job_id = save_job(project_root, name=name, schedules=keys, interval_hours=interval,
                                   analysis_request=request, enabled=enabled, job_id=selected,
                                   output_language=output_language)
@@ -449,12 +481,13 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
             except (OSError, ValueError, RuntimeError):
                 st.error(tr("Не удалось сохранить задание. Проверьте поля или повторите после завершения проверки."))
     with start:
-        if st.button(tr("Запустить сейчас"), key="agent_job_run", type="primary", disabled=selected is None or usage["remaining"] == 0,
+        if st.button(tr("Запустить сейчас"), key="agent_job_run", type="primary", disabled=selected is None or usage["remaining"] == 0 or not writable,
                      help=tr("Однократно запускает агента с сохранёнными параметрами, даже для приостановленного задания. Изменения сначала сохраните.")):
             if monotonic() - st.session_state.get("agent_settings_finished", float("-inf")) < 5:
                 st.info(tr("Повторное нажатие пропущено. Дождитесь 5 секунд."))
             else:
                 try:
+                    access.require_modify()
                     st.session_state.pop("agent_settings_error", None)
                     with st.spinner(tr("Агент проверяет проекты...")):
                         run_due(project_root, job_id=selected)
@@ -464,9 +497,10 @@ def render_agent_settings(project_root: Path, names: dict) -> None:
                     st.session_state["agent_settings_finished"] = monotonic()
                 st.rerun()
     with remove:
-        if st.button(tr("Удалить задание"), key="agent_job_delete", disabled=selected is None,
+        if st.button(tr("Удалить задание"), key="agent_job_delete", disabled=selected is None or not writable,
                      help=tr("Удаляет задание и его расписание. Сохранённые отчёты и письма остаются.")):
             try:
+                access.require_modify()
                 delete_job(project_root, selected)
                 st.session_state["agent_job_select_next"] = None
                 st.rerun()
@@ -600,8 +634,15 @@ def main() -> None:
     load_dotenv(project_root / ".env")
     fixtures = project_root / "data/fixtures/planr"
     st.set_page_config(page_title="AI Project Control Agent")
+    role = access.current_role()
+    if role is None:
+        st.error(tr("Доступ запрещён: имя авторизованного пользователя не подтверждено сервером."))
+        st.stop()
+        return
     st.title("AI Project Control Agent")
     st.caption(tr("Интеллектуальный контроль исполнения проектов"))
+    if role == "read_only":
+        st.info(tr("Режим просмотра — изменение данных недоступно"))
     banner = "project_control_hero_en.png" if language() == "EN" else "project_control_hero.png"
     st.image(str(project_root / "assets" / banner), width="stretch")
     navigation, locale = st.columns([5, 1], gap="small", vertical_alignment="center")
