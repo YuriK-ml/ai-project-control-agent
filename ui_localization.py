@@ -5,6 +5,11 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Найти в источниках": "Search sources", "Найденные фрагменты": "Retrieved excerpts",
+    "Ищу информацию…": "Searching for information…",
+    "Поиск по документам может использовать платный embeddings API; до 10 попыток за сеанс. Лимит AI-консультаций относится только к генеративным ответам.":
+        "Document search may use a paid embeddings API; up to 10 attempts per session. The AI consultation limit counts generative answers only.",
+    "В режиме просмотра доступен поиск только в архиве отчётов.": "Read-only users can search the report archive only.",
     "Ищу информацию и формирую ответ…": "Searching for information and preparing an answer…",
     "Формирую портфельное заключение…": "Preparing the portfolio overview…",
     "Найти в отчётах": "Search reports",

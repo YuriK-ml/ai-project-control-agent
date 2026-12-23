@@ -140,8 +140,11 @@ class IntelligenceTest(unittest.TestCase):
                 spinner.assert_called_once_with("Ищу информацию и формирую ответ…")
                 app.button(key="intelligence_local_search").click().run()
                 self.assertFalse(app.exception)
-                self.assertEqual(app.button(key="intelligence_local_search").label, "Найти в отчётах")
-                self.assertIn("Совпадения из архива отчётов", [c.value for c in app.caption])
+                self.assertEqual(app.button(key="intelligence_local_search").label, "Найти в источниках")
+                self.assertIn("Найденные фрагменты", [c.value for c in app.caption])
+                self.assertEqual(rag.call_count, int(scope != "archive"))
+                self.assertEqual(search.call_count, int(scope != "regulations"))
+                self.assertTrue(app.expander)
                 model.assert_called_once()
 
     def test_permission_and_session_limits_rechecked(self):
@@ -163,6 +166,9 @@ class IntelligenceTest(unittest.TestCase):
                 "st.selectbox('Language', ['RU', 'EN'], key='ui_language')\n"
                 f"import ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))"
             ).run()
+            self.assertTrue(app.button(key="intelligence_local_search").disabled)
+            app.selectbox(key="intelligence_scope").set_value("archive").run()
+            app.text_area(key="intelligence_question").set_value("Question").run()
             for language in ("RU", "EN", "RU"):
                 app.selectbox(key="ui_language").set_value(language).run()
                 self.assertFalse(app.exception)
@@ -255,9 +261,63 @@ class IntelligenceTest(unittest.TestCase):
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception)
             self.assertNotIn("intelligence_requests", app.session_state)
-            self.assertIn("stage_error", app.error[0].value)
+            self.assertIn("search_failed", app.error[0].value)
             self.assertNotIn("PRIVATE", app.error[0].value)
             model.assert_not_called()
+
+    def test_source_search_cache_freshness_and_embedding_budget(self):
+        state = {}
+        rule = {"kind": "regulation", "source": "Policy", "text": "Exact original\nfragment"}
+        with patch.object(ui.st, "session_state", state), patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", return_value=[rule]) as rag, patch.object(ui, "search_archive", return_value=[]) as archive:
+            self.assertEqual(ui._find_sources(self.root, [], "Question", "both"), [rule])
+            self.assertEqual(ui._find_sources(self.root, [], "Question", "both"), [rule])
+            self.assertEqual(rag.call_count, 1)
+            self.assertEqual(archive.call_count, 1)
+            self.assertNotIn("intelligence_requests", state)
+            ui._find_sources(self.root, [], "Changed", "both")
+            self.assertEqual(rag.call_count, 2)
+            manifest = self.root / "data/chroma_db/active.json"
+            manifest.parent.mkdir(parents=True)
+            manifest.write_text('{"collection":"rebuilt"}')
+            ui._find_sources(self.root, [], "Changed", "both")
+            self.assertEqual(rag.call_count, 3)
+            self.directory.mkdir(parents=True)
+            (self.directory / "new.json").write_text("{}")
+            ui._find_sources(self.root, [], "Changed", "both")
+            self.assertEqual(rag.call_count, 4)
+            ui._find_sources(self.root, [], "Changed", "archive")
+            self.assertEqual(rag.call_count, 4)
+            state["intelligence_embedding_searches"] = 10
+            with self.assertRaises(ConsultationError) as caught:
+                ui._find_sources(self.root, [], "Another", "regulations")
+            self.assertEqual(caught.exception.reason_code, "embedding_session_limit")
+            self.assertEqual(rag.call_count, 4)
+
+    def test_readonly_source_search_checks_permission_before_embedding(self):
+        with patch.object(ui.st, "session_state", {}), patch("ui_access.current_role", return_value="read_only"), patch.object(ui, "retrieve_regulations") as rag, patch.object(ui, "search_archive", return_value=[]) as archive:
+            for scope in ("both", "regulations"):
+                with self.assertRaises(PermissionError):
+                    ui._find_sources(self.root, [], "Question", scope)
+            self.assertEqual(ui._find_sources(self.root, [], "Question", "archive"), [])
+            rag.assert_not_called()
+            archive.assert_called_once()
+
+    def test_search_then_ai_reuses_fragments_without_embedding_or_regeneration(self):
+        rule = {"kind": "regulation", "source": "Policy", "text": "Exact original\nfragment"}
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", return_value=[rule]) as rag, patch.object(ui, "search_archive", return_value=[]) as archive, patch.object(ui, "answer", return_value=({"answer": "Answer", "citations": []}, [])) as model:
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            app.text_area(key="intelligence_question").set_value("Question").run()
+            app.button(key="intelligence_local_search").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.expander[0].label, "1. Нормативные документы · Policy")
+            self.assertIn(rule["text"], [e.value for e in app.text])
+            model.assert_not_called()
+            app.button(key="intelligence_answer").click().run()
+            self.assertFalse(app.exception)
+            rag.assert_called_once()
+            archive.assert_called_once()
+            model.assert_called_once()
+            self.assertEqual(model.call_args.args[1], [rule])
 
 
 class IntelligenceNavigationTest(unittest.TestCase):
@@ -293,5 +353,10 @@ class IntelligenceNavigationTest(unittest.TestCase):
             app.button(key="intelligence_local_search").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(app.session_state["intelligence_requests"], 1)
+            cached = app.session_state["intelligence_search_results"]
+            for section in ("Агент", "Дополнительно", "Project Intelligence"):
+                app.radio(key="main_section").set_value(section).run(timeout=20)
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state["intelligence_search_results"], cached)
             model.assert_called_once()
             self.api.assert_not_called()

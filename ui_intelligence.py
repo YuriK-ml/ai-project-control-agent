@@ -13,6 +13,58 @@ from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_ev
 
 
 logger = logging.getLogger(__name__)
+MAX_SESSION_SEARCHES = 10
+
+
+def _search_key(root, question, scope):
+    """The active collection changes on rebuild; archive edits invalidate the cache."""
+    manifest = root / "data/chroma_db/active.json"
+    index = manifest.read_bytes() if scope != "archive" and manifest.is_file() else None
+    archive = ()
+    if scope != "regulations":
+        archive = tuple(sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size)
+                               for p in (root / "data/analysis_runs").glob("*.json")))
+    return str(root.resolve()), question, scope, index, archive
+
+
+def _find_sources(root, rows, question, scope):
+    if not question.strip() or scope not in ("both", "archive", "regulations"):
+        raise ConsultationError("preparation", "invalid_request")
+    key = _search_key(root, question, scope)
+    cached = st.session_state.get("intelligence_search_results")
+    if cached and cached["key"] == key:
+        return cached["evidence"]
+    evidence = []
+    if scope != "archive":
+        access.require_modify()
+        used = st.session_state.get("intelligence_embedding_searches", 0)
+        if used >= MAX_SESSION_SEARCHES:
+            raise ConsultationError("rag", "embedding_session_limit")
+        st.session_state["intelligence_embedding_searches"] = used + 1
+        try:
+            evidence.extend(retrieve_regulations(root, question))
+        except Exception:
+            raise ConsultationError("rag", "search_failed") from None
+    if scope != "regulations":
+        try:
+            evidence.extend(search_archive(rows, question))
+        except Exception:
+            raise ConsultationError("archive", "search_failed") from None
+    st.session_state["intelligence_search_results"] = {"key": key, "evidence": evidence}
+    return evidence
+
+
+def _show_matches(evidence):
+    st.caption(tr("Найденные фрагменты"))
+    if not evidence:
+        st.info(tr("Подтверждающие сведения не найдены."))
+    for index, match in enumerate(evidence, 1):
+        kind = tr("Нормативные документы") if match["kind"] == "regulation" else tr("Архив отчётов")
+        with st.expander(f'{index}. {kind} · {match["source"]}', expanded=False):
+            if match["kind"] == "archive":
+                st.caption(f'{match["analysis_date"]} · {match["title"]} · {match["run_id"]}')
+            # Exact retrieved text, no generated summaries or filesystem links.
+            st.text(match["text"])
 
 
 def _check_access():
@@ -123,32 +175,25 @@ def _knowledge(root, rows):
                       on_click=_restore_question, args=(previous,), type="tertiary")
     st.session_state.setdefault("intelligence_question", st.session_state.get("intelligence_saved_question", ""))
     question = st.text_area(tr("Ваш вопрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
-    if st.button(tr("Найти в отчётах"), key="intelligence_local_search"):
+    st.caption(tr("Поиск по документам может использовать платный embeddings API; до 10 попыток за сеанс. Лимит AI-консультаций относится только к генеративным ответам."))
+    if scope != "archive" and not access.can_modify():
+        st.caption(tr("В режиме просмотра доступен поиск только в архиве отчётов."))
+    if st.button(tr("Найти в источниках"), key="intelligence_local_search",
+                 disabled=not question.strip() or (scope != "archive" and not access.can_modify())):
         _remember_recent(question)
-        st.caption(tr("Совпадения из архива отчётов"))
         try:
-            matches = search_archive(rows, question)
+            with st.spinner(tr("Ищу информацию…")):
+                _find_sources(root, rows, question, scope)
         except Exception as error:
-            _diagnose(error, "archive")
-            matches = []
-        if not matches:
-            st.info(tr("Подтверждающие сведения не найдены."))
-        for match in matches:
-            st.text(f'{match["source"]} · {match["analysis_date"]} · {match["title"]} · {match["run_id"]}')
-            st.text(match["text"])
+            _diagnose(error, "preparation")
     if st.button(tr("Получить AI-ответ"), key="intelligence_answer", disabled=not access.can_modify() or not question.strip()):
         stage = "access"
         try:
             _check_access()
             _remember_recent(question)
             with st.spinner(tr("Ищу информацию и формирую ответ…")):
-                evidence = []
-                if scope != "archive":
-                    stage = "rag"
-                    evidence.extend(retrieve_regulations(root, question))
-                if scope != "regulations":
-                    stage = "archive"
-                    evidence.extend(search_archive(rows, question))
+                stage = "preparation"
+                evidence = _find_sources(root, rows, question, scope)
                 if not evidence:
                     st.info(tr("Подтверждающие сведения не найдены."))
                     return
@@ -162,6 +207,13 @@ def _knowledge(root, rows):
                 _show_answer(result, evidence)
         except Exception as error:
             _diagnose(error, stage)
+    cached = st.session_state.get("intelligence_search_results")
+    if cached:
+        try:
+            if cached["key"] == _search_key(root, question, scope):
+                _show_matches(cached["evidence"])
+        except OSError as error:
+            _diagnose(error, "preparation")
 
 
 def _portfolio(rows):
