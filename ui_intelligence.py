@@ -7,16 +7,17 @@ import streamlit as st
 
 import ui_access as access
 from ui_localization import language, tr
-from src.intelligence.archive import archive_rows, search_archive, select_rows, summarize
+from src.intelligence.archive import (archive_rows, search_archive, select_rows, summarize,
+                                      archive_page, group_archive_matches)
 from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_evidence,
-                                        retrieve_regulations, ConsultationError)
+                                        retrieve_regulations, ConsultationError, selected_evidence)
 
 
 logger = logging.getLogger(__name__)
 MAX_SESSION_SEARCHES = 10
 
 
-def _search_key(root, question, scope):
+def _search_key(root, question, scope, top_k=5):
     """The active collection changes on rebuild; archive edits invalidate the cache."""
     manifest = root / "data/chroma_db/active.json"
     index = manifest.read_bytes() if scope != "archive" and manifest.is_file() else None
@@ -24,13 +25,13 @@ def _search_key(root, question, scope):
     if scope != "regulations":
         archive = tuple(sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size)
                                for p in (root / "data/analysis_runs").glob("*.json")))
-    return str(root.resolve()), question, scope, index, archive
+    return str(root.resolve()), question, scope, top_k if scope != "archive" else None, index, archive
 
 
-def _find_sources(root, rows, question, scope):
+def _find_sources(root, rows, question, scope, top_k=5):
     if not question.strip() or scope not in ("both", "archive", "regulations"):
         raise ConsultationError("preparation", "invalid_request")
-    key = _search_key(root, question, scope)
+    key = _search_key(root, question, scope, top_k)
     cached = st.session_state.get("intelligence_search_results")
     if cached and cached["key"] == key:
         return cached["evidence"]
@@ -42,7 +43,7 @@ def _find_sources(root, rows, question, scope):
             raise ConsultationError("rag", "embedding_session_limit")
         st.session_state["intelligence_embedding_searches"] = used + 1
         try:
-            evidence.extend(retrieve_regulations(root, question))
+            evidence.extend(retrieve_regulations(root, question, top_k=top_k))
         except Exception:
             raise ConsultationError("rag", "search_failed") from None
     if scope != "regulations":
@@ -50,21 +51,90 @@ def _find_sources(root, rows, question, scope):
             evidence.extend(search_archive(rows, question))
         except Exception:
             raise ConsultationError("archive", "search_failed") from None
+    _invalidate_sources()
     st.session_state["intelligence_search_results"] = {"key": key, "evidence": evidence}
     return evidence
+
+
+def _invalidate_sources():
+    for key in list(st.session_state):
+        if key.startswith("intelligence_material_") or key in (
+                "intelligence_search_results", "intelligence_selected_materials",
+                "intelligence_archive_page", "intelligence_saved_page"):
+            del st.session_state[key]
+
+
+def _select_material(position, key):
+    selected = set(st.session_state.get("intelligence_selected_materials", set()))
+    if st.session_state[key]:
+        selected.add(position)
+    else:
+        selected.discard(position)
+    st.session_state["intelligence_selected_materials"] = selected
+
+
+def _material_checkbox(position):
+    key = "intelligence_material_" + position
+    st.session_state.setdefault(key, position in st.session_state.get("intelligence_selected_materials", set()))
+    st.checkbox(tr("Включить в AI-контекст"), key=key, on_change=_select_material, args=(position, key))
+
+
+def _remember_sort():
+    st.session_state["intelligence_saved_sort"] = st.session_state["intelligence_archive_sort"]
+    st.session_state["intelligence_saved_page"] = 1
+    st.session_state["intelligence_archive_page"] = 1
+
+
+def _remember_page():
+    st.session_state["intelligence_saved_page"] = st.session_state["intelligence_archive_page"]
+
+
+def _open_saved_report(run_id):
+    from streamlit_app import open_report
+    open_report(run_id)
 
 
 def _show_matches(evidence):
     st.caption(tr("Найденные фрагменты"))
     if not evidence:
         st.info(tr("Подтверждающие сведения не найдены."))
-    for index, match in enumerate(evidence, 1):
-        kind = tr("Нормативные документы") if match["kind"] == "regulation" else tr("Архив отчётов")
-        with st.expander(f'{index}. {kind} · {match["source"]}', expanded=False):
-            if match["kind"] == "archive":
-                st.caption(f'{match["analysis_date"]} · {match["title"]} · {match["run_id"]}')
-            # Exact retrieved text, no generated summaries or filesystem links.
+    indexed = [(str(index), match) for index, match in enumerate(evidence)]
+    for position, match in indexed:
+        if match["kind"] != "regulation":
+            continue
+        with st.expander(match["source"], expanded=False):
+            _material_checkbox(position)
             st.text(match["text"])
+    archived = [(position, match) for position, match in indexed if match["kind"] == "archive"]
+    if not archived:
+        return
+    st.session_state.setdefault("intelligence_archive_sort", st.session_state.get("intelligence_saved_sort", "date"))
+    labels = {"date": tr("По дате анализа, новые сначала"), "relevance": tr("По релевантности")}
+    sort = st.selectbox(tr("Сортировка"), ("date", "relevance"), format_func=labels.__getitem__,
+                        key="intelligence_archive_sort", on_change=_remember_sort)
+    pages = (len(archived) + 19) // 20
+    st.caption(tr("Найдено проблем: {count}. Страниц: {pages}.", count=len(archived), pages=pages))
+    st.session_state.setdefault("intelligence_archive_page", st.session_state.get("intelligence_saved_page", 1))
+    page = st.number_input(tr("Страница"), min_value=1, max_value=pages, step=1,
+                           key="intelligence_archive_page", on_change=_remember_page)
+    grouped = group_archive_matches(archive_page(archived, sort, page))
+    for project_index, runs in enumerate(grouped.values()):
+        first = next(iter(runs.values()))[0][1]
+        st.subheader(first["source"])
+        for (day, run_id), matches in runs.items():
+            st.caption(f'{day} · {run_id}')
+            st.button(tr("Открыть сохранённый отчёт"), key=f"intelligence_report_{run_id}_{project_index}",
+                      on_click=_open_saved_report, args=(run_id,))
+            for position, match in matches:
+                with st.expander(match["title"], expanded=False):
+                    _material_checkbox(position)
+                    st.caption(tr("Факты"))
+                    for fact in match["facts"]:
+                        st.text(fact)
+                    st.caption(tr("Управленческая оценка"))
+                    st.text(match["management_assessment"])
+                    st.caption(tr("Рекомендация"))
+                    st.text(match["recommended_action"])
 
 
 def _check_access():
@@ -97,16 +167,25 @@ def _diagnose(error, stage):
 
 
 def _remember_scope():
+    _invalidate_sources()
     st.session_state["intelligence_saved_scope"] = st.session_state["intelligence_scope"]
 
 
 def _remember_question():
+    _invalidate_sources()
     st.session_state["intelligence_saved_question"] = st.session_state["intelligence_question"]
 
 
 def _restore_question(question):
+    if question != st.session_state.get("intelligence_saved_question", ""):
+        _invalidate_sources()
     st.session_state["intelligence_saved_question"] = question
     st.session_state["intelligence_question"] = question
+
+
+def _remember_top_k():
+    _invalidate_sources()
+    st.session_state["intelligence_saved_top_k"] = st.session_state["intelligence_top_k"]
 
 
 def _remember_recent(question):
@@ -136,7 +215,6 @@ def render_intelligence(root):
     # Render before the tabs so both paid actions share this visible counter.
     counter = st.empty()
     st.caption(tr("Лимит текущего сеанса, независим от запусков Project Agent"))
-    st.caption(tr("Исторические AI-оценки не являются независимо подтверждёнными фактами. Сводка не заменяет управление портфелем."))
     try:
         rows, errors = archive_rows(root / "data/analysis_runs")
     except (OSError, ValueError) as error:
@@ -144,18 +222,19 @@ def render_intelligence(root):
         rows, errors = [], 0
     if errors:
         st.warning(tr("Повреждённых записей пропущено: {count}", count=errors))
-    knowledge, portfolio = st.tabs([tr("Ассистент знаний"), tr("Портфельная аналитика")])
+    knowledge, portfolio = st.tabs([tr("Поиск и AI-консультации"), tr("Портфельная аналитика")])
     with knowledge:
+        st.info(tr("Раздел в разработке. Доступны поиск по источникам и экспериментальные AI-консультации"))
         _knowledge(root, rows)
     with portfolio:
-        _portfolio(rows)
+        st.info(tr("Будущий функционал. Портфельная аналитика находится в разработке"))
     with counter:
         _counter()
 
 
 def _knowledge(root, rows):
-    scope_labels = {"both": tr("Корпоративные документы и отчёты"), "regulations": tr("Нормативные документы"),
-                    "archive": tr("Архив отчётов")}
+    scope_labels = {"both": tr("Все источники"), "regulations": tr("Корпоративные нормативные документы"),
+                    "archive": tr("Архив отчётов по проектам")}
     saved_scope = st.session_state.get("intelligence_saved_scope", "both")
     st.session_state.setdefault("intelligence_scope", saved_scope if saved_scope in scope_labels else "both")
     scope = st.selectbox(tr("Источники информации"), ("both", "regulations", "archive"),
@@ -175,30 +254,47 @@ def _knowledge(root, rows):
                       on_click=_restore_question, args=(previous,), type="tertiary")
     st.session_state.setdefault("intelligence_question", st.session_state.get("intelligence_saved_question", ""))
     question = st.text_area(tr("Ваш вопрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
-    st.caption(tr("Поиск по документам может использовать платный embeddings API; до 10 попыток за сеанс. Лимит AI-консультаций относится только к генеративным ответам."))
+    top_k = st.session_state.get("intelligence_saved_top_k", 5)
+    if scope != "archive":
+        st.session_state.setdefault("intelligence_top_k", top_k)
+        top_k = st.selectbox(tr("Число нормативных фрагментов"), (3, 5, 10), key="intelligence_top_k", on_change=_remember_top_k)
     if scope != "archive" and not access.can_modify():
         st.caption(tr("В режиме просмотра доступен поиск только в архиве отчётов."))
     if st.button(tr("Найти в источниках"), key="intelligence_local_search",
-                 disabled=not question.strip() or (scope != "archive" and not access.can_modify())):
+                 disabled=not question.strip() or (scope != "archive" and not access.can_modify()),
+                 help=tr("Поиск по документам может использовать платный embeddings API; до 10 попыток за сеанс. Лимит AI-консультаций относится только к генеративным ответам.")):
         _remember_recent(question)
         try:
             with st.spinner(tr("Ищу информацию…")):
-                _find_sources(root, rows, question, scope)
+                _find_sources(root, rows, question, scope, top_k)
         except Exception as error:
             _diagnose(error, "preparation")
-    if st.button(tr("Получить AI-ответ"), key="intelligence_answer", disabled=not access.can_modify() or not question.strip()):
+    cached = st.session_state.get("intelligence_search_results")
+    current = False
+    if cached:
+        try:
+            current = cached["key"] == _search_key(root, question, scope, top_k)
+        except OSError as error:
+            _diagnose(error, "preparation")
+    chosen = []
+    if current:
+        _show_matches(cached["evidence"])
+        selected = st.session_state.get("intelligence_selected_materials", set())
+        chosen = [{key: value for key, value in match.items() if key not in (
+                    "score", "facts", "management_assessment", "recommended_action")}
+                  for index, match in enumerate(cached["evidence"]) if str(index) in selected]
+    st.caption(tr("Выбрано материалов: {count}", count=len(chosen)))
+    if st.button(tr("Сформировать AI-ответ"), key="intelligence_answer", disabled=not access.can_modify() or not chosen):
         stage = "access"
         try:
             _check_access()
-            _remember_recent(question)
             with st.spinner(tr("Ищу информацию и формирую ответ…")):
                 stage = "preparation"
-                evidence = _find_sources(root, rows, question, scope)
-                if not evidence:
-                    st.info(tr("Подтверждающие сведения не найдены."))
-                    return
+                if not current or cached["key"] != _search_key(root, question, scope, top_k):
+                    raise ConsultationError("preparation", "stale_selection")
+                selected_evidence(chosen)
                 stage = "llm"
-                result, evidence = answer(question, evidence, language().lower(), before_llm=_reserve)
+                result, evidence = answer(question, chosen, language().lower(), before_llm=_reserve)
             history = st.session_state.get("intelligence_chat", [])
             st.session_state["intelligence_chat"] = (history + [{"question": question, "result": result, "evidence": evidence}])[-10:]
             with st.chat_message("user"):
@@ -206,14 +302,10 @@ def _knowledge(root, rows):
             with st.chat_message("assistant"):
                 _show_answer(result, evidence)
         except Exception as error:
-            _diagnose(error, stage)
-    cached = st.session_state.get("intelligence_search_results")
-    if cached:
-        try:
-            if cached["key"] == _search_key(root, question, scope):
-                _show_matches(cached["evidence"])
-        except OSError as error:
-            _diagnose(error, "preparation")
+            if isinstance(error, ConsultationError) and error.reason_code == "context_limit":
+                st.warning(tr("Выбранные материалы превышают лимит AI-контекста: не более 10 материалов, 2400 символов в каждом и 24 000 символов вместе с метаданными. Снимите часть отметок; длинный материал потребуется исключить."))
+            else:
+                _diagnose(error, stage)
 
 
 def _portfolio(rows):

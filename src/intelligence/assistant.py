@@ -23,16 +23,18 @@ def _fail(stage, code):
     raise ConsultationError(stage, code)
 
 
-def retrieve_regulations(root, query):
+def retrieve_regulations(root, query, top_k=5):
     from src.rag.index import VectorIndex
     from src.rag.search import search
 
     # Do not instantiate Chroma when there is no active index.
     directory = root / "data/chroma_db"
+    if top_k not in (3, 5, 10):
+        raise ValueError("Invalid retrieval count")
     if not (directory / "active.json").is_file():
         raise ValueError("Knowledge base unavailable")
     return [{"kind": "regulation", "source": f["source"], "text": f["text"]}
-            for f in search(VectorIndex(directory), query, top_k=3)]
+            for f in search(VectorIndex(directory), query, top_k=top_k)]
 
 
 def bounded_evidence(evidence):
@@ -45,13 +47,22 @@ def bounded_evidence(evidence):
     return result
 
 
+def selected_evidence(evidence):
+    """All selected materials or an explicit refusal; never truncate a selection."""
+    if not evidence:
+        _fail("preparation", "no_evidence")
+    prepared = [{**entry, "id": str(index + 1)} for index, entry in enumerate(evidence)]
+    if (len(prepared) > 10 or any(len(entry["text"]) > 2400 for entry in prepared)
+            or len(json.dumps(prepared, ensure_ascii=False)) > MAX_CONTEXT):
+        _fail("preparation", "context_limit")
+    return prepared
+
+
 def answer(question, evidence, language="ru", *, before_llm=None):
     """No tools, retries, archive writes or second translation/model request."""
     if language not in ("ru", "en") or not question.strip() or len(question) > MAX_REQUEST:
         _fail("preparation", "invalid_request")
-    evidence = bounded_evidence(evidence)
-    if not evidence:
-        _fail("preparation", "no_evidence")
+    evidence = selected_evidence(evidence)
     schema = {"type": "object", "properties": {
         "answer": {"type": "string"},
         "citations": {"type": "array", "items": {"type": "object", "properties": {

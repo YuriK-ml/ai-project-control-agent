@@ -12,8 +12,10 @@ from streamlit.testing.v1 import AppTest
 
 from src.agent.result import validate_result
 from src.agent.trace import new_run, save_run
-from src.intelligence.archive import archive_rows, select_rows, summarize, search_archive
-from src.intelligence.assistant import answer, bounded_evidence, retrieve_regulations, MAX_CONTEXT, ConsultationError
+from src.intelligence.archive import (archive_rows, select_rows, summarize, search_archive,
+                                      archive_page, group_archive_matches)
+from src.intelligence.assistant import (answer, bounded_evidence, retrieve_regulations, MAX_CONTEXT,
+                                        ConsultationError, selected_evidence)
 from report_helpers import schedules, report, issue
 import ui_intelligence as ui
 
@@ -107,8 +109,9 @@ class IntelligenceTest(unittest.TestCase):
             path.mkdir(parents=True)
             (path / "active.json").write_text("{}")
             with patch("src.rag.search.search", return_value=[{"source": "Policy.docx", "text": "Evidence"}]) as search:
-                self.assertEqual(retrieve_regulations(self.root, "q")[0]["source"], "Policy.docx")
-                self.assertEqual(search.call_args.kwargs["top_k"], 3)
+                for count in (3, 5, 10):
+                    self.assertEqual(retrieve_regulations(self.root, "q", count)[0]["source"], "Policy.docx")
+                    self.assertEqual(search.call_args.kwargs["top_k"], count)
 
     def test_original_excerpts_are_quoted_without_model_transcription(self):
         evidence = [{"kind": "regulation", "source": "Policy.docx", "text": '7. Создаёт\u00a0«базовый» план.\nСверяет выполнение.'},
@@ -126,18 +129,23 @@ class IntelligenceTest(unittest.TestCase):
         client.responses.create.assert_called_once()
 
     def test_selected_sources_spinner_and_independent_report_search(self):
-        archive = {"kind": "archive", "source": "Project", "run_id": "synthetic", "analysis_date": "2026-01-01", "title": "Issue", "text": "Archive evidence"}
+        archive = {"kind": "archive", "source": "Project", "run_id": "synthetic", "analysis_date": "2026-01-01", "title": "Issue", "text": "Archive evidence", "project_key": ("planr", "v1"), "issue_index": 0, "score": 1,
+                   "facts": ["Archive evidence"], "management_assessment": "Assessment", "recommended_action": "Action"}
         for scope in ("both", "regulations", "archive"):
             with self.subTest(scope=scope), patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", return_value=[{"kind": "regulation", "source": "Policy", "text": "Rule"}]) as rag, patch.object(ui, "search_archive", return_value=[archive]) as search, patch.object(ui, "answer", return_value=({"answer": "AI answer", "citations": []}, [])) as model, patch.object(ui.st, "spinner") as spinner:
                 app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
                 app.selectbox(key="intelligence_scope").set_value(scope).run()
                 app.text_area(key="intelligence_question").set_value("Question").run()
+                self.assertTrue(app.button(key="intelligence_answer").disabled)
+                app.button(key="intelligence_local_search").click().run()
+                self.assertFalse(app.exception, app.exception)
+                app.checkbox(key="intelligence_material_0").check().run()
                 app.button(key="intelligence_answer").click().run()
                 self.assertFalse(app.exception, app.exception)
                 self.assertEqual(rag.call_count, int(scope != "archive"))
                 self.assertEqual(search.call_count, int(scope != "regulations"))
                 model.assert_called_once()
-                spinner.assert_called_once_with("Ищу информацию и формирую ответ…")
+                self.assertIn(unittest.mock.call("Ищу информацию и формирую ответ…"), spinner.call_args_list)
                 app.button(key="intelligence_local_search").click().run()
                 self.assertFalse(app.exception)
                 self.assertEqual(app.button(key="intelligence_local_search").label, "Найти в источниках")
@@ -178,19 +186,25 @@ class IntelligenceTest(unittest.TestCase):
             model.assert_not_called()
             rag.assert_not_called()
 
-    def test_apptest_full_consultation_and_portfolio(self):
+    def test_apptest_full_consultation_and_portfolio_placeholder(self):
         self.saved(date(2026, 1, 1))
         response = ({"answer": "Historical assessments only", "citations": []}, [])
-        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "answer", return_value=response) as model, patch.object(ui, "retrieve_regulations", return_value=[]):
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "answer", return_value=response) as model, patch.object(ui, "retrieve_regulations", return_value=[]), patch.object(ui, "summarize") as aggregate, patch.object(ui, "_portfolio") as portfolio:
             app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
             self.assertFalse(app.exception, app.exception)
             app.text_area(key="intelligence_question").set_value("исполнение").run()
+            app.button(key="intelligence_local_search").click().run()
+            app.checkbox(key="intelligence_material_0").check().run()
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception, app.exception)
             model.assert_called_once()
-            app.button(key="intelligence_summary").click().run()
-            self.assertFalse(app.exception, app.exception)
-            self.assertEqual(model.call_count, 2)
+            self.assertFalse([b for b in app.button if b.key == "intelligence_summary"])
+            self.assertEqual(len(app.tabs), 2)
+            self.assertEqual(len(app.tabs[1].info), 1)
+            self.assertFalse(app.tabs[1].button)
+            self.assertFalse(app.tabs[1].dataframe)
+            aggregate.assert_not_called()
+            portfolio.assert_not_called()
 
     def test_all_new_ui_labels_are_translated(self):
         from ui_localization import EN
@@ -258,7 +272,7 @@ class IntelligenceTest(unittest.TestCase):
         with patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", side_effect=ValueError("PRIVATE")), patch.object(ui, "answer") as model:
             app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
             app.text_area(key="intelligence_question").set_value("Question").run()
-            app.button(key="intelligence_answer").click().run()
+            app.button(key="intelligence_local_search").click().run()
             self.assertFalse(app.exception)
             self.assertNotIn("intelligence_requests", app.session_state)
             self.assertIn("search_failed", app.error[0].value)
@@ -309,15 +323,103 @@ class IntelligenceTest(unittest.TestCase):
             app.text_area(key="intelligence_question").set_value("Question").run()
             app.button(key="intelligence_local_search").click().run()
             self.assertFalse(app.exception)
-            self.assertEqual(app.expander[0].label, "1. Нормативные документы · Policy")
+            self.assertEqual(app.expander[0].label, "Policy")
             self.assertIn(rule["text"], [e.value for e in app.text])
             model.assert_not_called()
+            self.assertTrue(app.button(key="intelligence_answer").disabled)
+            app.checkbox(key="intelligence_material_0").check().run()
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception)
             rag.assert_called_once()
             archive.assert_called_once()
             model.assert_called_once()
             self.assertEqual(model.call_args.args[1], [rule])
+
+    def test_archive_all_matches_grouping_sorting_and_pages(self):
+        older = [issue() for _ in range(25)]
+        for index, value in enumerate(older):
+            value["title"] = "matched important" if index == 0 else f"matched {index}"
+        older[0]["facts"] = ["Full fact " + "x" * 3000]
+        rows = [dict(project_key=("project_server", "ru"), name="Same name", run_id="run1", analysis_date="2026-01-01", issues=older),
+                dict(project_key=("project_server", "en"), name="Same name", run_id="run2", analysis_date="2026-01-02", issues=[{**issue(), "title": "matched"}] * 2),
+                dict(project_key=("project_server", "ru"), name="Same name", run_id="run3", analysis_date="2026-01-03", issues=[{**issue(), "title": "matched"}, {**issue(), "title": "unrelated"}])]
+        matches = search_archive(rows, "matched important")
+        self.assertEqual(len(matches), 28)
+        self.assertEqual(matches[0]["run_id"], "run3")
+        self.assertGreater(len(next(m for m in matches if m["score"] == 2)["text"]), 3000)
+        indexed = [(str(i), m) for i, m in enumerate(matches)]
+        first, second = archive_page(indexed), archive_page(indexed, page=2)
+        self.assertEqual((len(first), len(second)), (20, 8))
+        self.assertEqual(len({position for position, _ in first + second}), 28)
+        self.assertEqual(archive_page(indexed, "relevance")[0][1]["score"], 2)
+        grouped = group_archive_matches(indexed)
+        self.assertEqual(len(grouped), 2)
+        self.assertEqual(len(grouped[("project_server", "ru")]), 2)
+        self.assertFalse(any(m["title"] == "unrelated" for m in matches))
+
+    def test_context_limit_refuses_without_truncation_or_api(self):
+        for evidence in ([{"kind": "regulation", "source": "s", "text": "x"}] * 11,
+                         [{"kind": "regulation", "source": "s", "text": "x" * 2401}],
+                         [{"kind": "regulation", "source": "s" * 1000, "text": "x" * 2300}] * 10):
+            with patch("openai.OpenAI") as api:
+                callback = MagicMock()
+                with self.assertRaises(ConsultationError) as caught:
+                    answer("Question", evidence, before_llm=callback)
+                self.assertEqual(caught.exception.reason_code, "context_limit")
+                callback.assert_not_called()
+                api.assert_not_called()
+
+    def test_multiple_selected_materials_pagination_and_no_hidden_search(self):
+        rows = [dict(project_key=("planr", "v1"), name="Project", run_id="run1", analysis_date="2026-01-01",
+                     issues=[{**issue(), "title": f"matched {n}"} for n in range(25)])]
+        rules = [{"kind": "regulation", "source": f"Policy{n}", "text": f"Original {n}"} for n in range(3)]
+        def fake_answer(question, evidence, language, *, before_llm):
+            before_llm()
+            return {"answer": "Saved", "citations": []}, []
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "archive_rows", return_value=(rows, 0)), patch.object(ui, "retrieve_regulations", return_value=rules) as rag, patch.object(ui, "answer", side_effect=fake_answer) as model:
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            self.assertTrue(app.button(key="intelligence_answer").disabled)
+            app.text_area(key="intelligence_question").set_value("matched").run()
+            app.button(key="intelligence_local_search").click().run()
+            self.assertEqual(len(app.checkbox), 23)
+            self.assertTrue(app.button(key="intelligence_answer").disabled)
+            app.checkbox(key="intelligence_material_0").check().run()
+            app.checkbox(key="intelligence_material_1").check().run()
+            app.checkbox(key="intelligence_material_3").check().run()
+            app.number_input(key="intelligence_archive_page").set_value(2).run()
+            self.assertEqual(len(app.checkbox), 8)
+            app.checkbox(key="intelligence_material_23").check().run()
+            app.button(key="intelligence_answer").click().run()
+            self.assertFalse(app.exception, app.exception)
+            model.assert_called_once()
+            sent = model.call_args.args[1]
+            self.assertEqual(len(sent), 4)
+            self.assertEqual(sent[:2], rules[:2])
+            self.assertEqual([m["issue_index"] for m in sent[2:]], [0, 20])
+            rag.assert_called_once_with(self.root, "matched", top_k=5)
+            self.assertEqual(app.session_state["intelligence_requests"], 1)
+            app.text_area(key="intelligence_question").set_value("Changed").run()
+            self.assertTrue(app.button(key="intelligence_answer").disabled)
+            self.assertNotIn("intelligence_search_results", app.session_state)
+            self.assertNotIn("intelligence_selected_materials", app.session_state)
+            rag.assert_called_once()
+
+    def test_ui_long_issue_is_complete_but_not_silently_truncated_for_ai(self):
+        fact = "matched " + "x" * 3000
+        rows = [dict(project_key=("planr", "v1"), name="Project", run_id="run1", analysis_date="2026-01-01",
+                     issues=[{**issue(), "facts": [fact]}])]
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "archive_rows", return_value=(rows, 0)), patch.object(ui, "answer") as model:
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            app.selectbox(key="intelligence_scope").set_value("archive").run()
+            app.text_area(key="intelligence_question").set_value("matched").run()
+            app.button(key="intelligence_local_search").click().run()
+            self.assertIn(fact, [text.value for text in app.text])
+            app.checkbox(key="intelligence_material_0").check().run()
+            app.button(key="intelligence_answer").click().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(app.warning)
+            self.assertNotIn("intelligence_requests", app.session_state)
+            model.assert_not_called()
 
 
 class IntelligenceNavigationTest(unittest.TestCase):
@@ -333,6 +435,12 @@ class IntelligenceNavigationTest(unittest.TestCase):
             app = AppTest.from_string("import streamlit_app as ui\nui.main()").run(timeout=20)
             app.radio(key="main_section").set_value("Project Intelligence").run()
             app.text_area(key="intelligence_question").set_value("First question").run()
+            app.button(key="intelligence_local_search").click().run()
+            app.checkbox(key="intelligence_material_0").check().run()
+            for section in ("Агент", "Дополнительно", "Project Intelligence"):
+                app.radio(key="main_section").set_value(section).run(timeout=20)
+            self.assertFalse(app.exception)
+            self.assertTrue(app.checkbox(key="intelligence_material_0").value)
             app.button(key="intelligence_answer").click().run()
             app.selectbox(key="intelligence_scope").set_value("archive").run()
             app.text_area(key="intelligence_question").set_value("Unsent draft").run()

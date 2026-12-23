@@ -55,12 +55,12 @@ def summarize(rows):
                          if len({e["run_id"] for e in entries}) > 1]}
 
 
-def search_archive(rows, query, limit=5):
+def search_archive(rows, query, limit=None):
     """Small, transparent lexical search. No embeddings or persistent index."""
     tokens = set(re.findall(r"[^\W_]{3,}", query.casefold()))
     ranked = []
     for row in rows:
-        for issue in row["issues"]:
+        for issue_index, issue in enumerate(row["issues"]):
             text = "\n".join([issue["title"], *issue["facts"], issue["management_assessment"],
                               issue["recommended_action"]])
             words = set(re.findall(r"[^\W_]{3,}", text.casefold()))
@@ -68,6 +68,28 @@ def search_archive(rows, query, limit=5):
             if score:
                 ranked.append((score, {"kind": "archive", "source": row["name"],
                                       "run_id": row["run_id"], "analysis_date": row["analysis_date"],
-                                      "title": issue["title"], "text": text[:2400]}))
-    ranked.sort(key=lambda item: item[0], reverse=True)
-    return [item[1] for item in ranked[:max(0, min(limit, 10))]]
+                                      "project_key": row["project_key"], "issue_index": issue_index,
+                                      "score": score, "title": issue["title"], "text": text,
+                                      "facts": issue["facts"],
+                                      "management_assessment": issue["management_assessment"],
+                                      "recommended_action": issue["recommended_action"]}))
+    ranked.sort(key=lambda item: (item[1]["analysis_date"], item[0]), reverse=True)
+    matches = [item[1] for item in ranked]
+    return matches if limit is None else matches[:max(0, limit)]
+
+
+def archive_page(indexed_matches, sort="date", page=1, page_size=20):
+    """Keep source positions stable while sorting/paging the presentation."""
+    if sort not in ("date", "relevance") or page < 1 or page_size < 1:
+        raise ValueError("Invalid archive page")
+    keys = ("analysis_date", "score") if sort == "date" else ("score", "analysis_date")
+    ordered = sorted(indexed_matches, key=lambda pair: tuple(pair[1][k] for k in keys), reverse=True)
+    return ordered[(page - 1) * page_size:page * page_size]
+
+
+def group_archive_matches(indexed_matches):
+    groups = {}
+    for position, match in indexed_matches:
+        projects = groups.setdefault(tuple(match["project_key"]), {})
+        projects.setdefault((match["analysis_date"], match["run_id"]), []).append((position, match))
+    return groups
