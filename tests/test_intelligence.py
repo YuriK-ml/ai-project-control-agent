@@ -1,6 +1,7 @@
 import json
 import ast
 import tempfile
+import os
 import unittest
 from datetime import date
 from pathlib import Path
@@ -12,7 +13,7 @@ from streamlit.testing.v1 import AppTest
 from src.agent.result import validate_result
 from src.agent.trace import new_run, save_run
 from src.intelligence.archive import archive_rows, select_rows, summarize, search_archive
-from src.intelligence.assistant import answer, bounded_evidence, retrieve_regulations, MAX_CONTEXT
+from src.intelligence.assistant import answer, bounded_evidence, retrieve_regulations, MAX_CONTEXT, ConsultationError
 from report_helpers import schedules, report, issue
 import ui_intelligence as ui
 
@@ -168,3 +169,92 @@ class IntelligenceTest(unittest.TestCase):
             retrieval.assert_not_called()
             model.assert_not_called()
             st.error.assert_called_once()
+
+    def test_reserve_only_at_model_call_and_failed_request_is_counted(self):
+        state = {}
+        client = MagicMock()
+        client.responses.create.side_effect = RuntimeError("PRIVATE provider message")
+        with patch.object(ui.st, "session_state", state), patch("ui_access.current_role", return_value="full"), patch.dict(os.environ, {"OPENAI_API_KEY": "synthetic-test"}), patch("openai.OpenAI") as constructor:
+            constructor.return_value.__enter__.return_value = client
+            with self.assertRaises(ConsultationError):
+                answer("q", [], before_llm=ui._reserve)
+            self.assertEqual(state.get("intelligence_requests", 0), 0)
+            with self.assertRaises(RuntimeError):
+                answer("q", [{"source": "s", "kind": "regulation", "text": "t"}], before_llm=ui._reserve)
+            self.assertEqual(state["intelligence_requests"], 1)
+
+    def test_diagnostics_do_not_expose_exception_or_evidence(self):
+        with patch.object(ui.st, "error") as display, self.assertLogs("ui_intelligence", level="WARNING") as logs:
+            ui._diagnose(RuntimeError("PRIVATE query secret /server/path"), "rag")
+            ui._diagnose(ConsultationError("validation", "quote_mismatch"), "llm")
+        self.assertIn("stage=rag reason_code=stage_error", logs.output[0])
+        self.assertIn("stage=validation reason_code=quote_mismatch", logs.output[1])
+        self.assertNotIn("PRIVATE", str(display.call_args_list) + str(logs.output))
+
+    def test_api_and_validation_reason_codes(self):
+        from openai import AuthenticationError
+        import httpx
+        evidence = [{"source": "s", "kind": "regulation", "text": "1. Fact"}]
+        client = MagicMock()
+        with patch.dict(os.environ, {"OPENAI_API_KEY": "synthetic-test"}), patch("openai.OpenAI") as constructor:
+            constructor.return_value.__enter__.return_value = client
+            client.responses.create.side_effect = AuthenticationError("PRIVATE", response=httpx.Response(401, request=httpx.Request("POST", "https://example.test")), body=None)
+            with self.assertRaises(ConsultationError) as caught:
+                answer("q", evidence)
+            self.assertEqual((caught.exception.stage, caught.exception.reason_code), ("llm", "api_authentication"))
+            client.responses.create.side_effect = None
+            client.responses.create.return_value = SimpleNamespace(status="incomplete", incomplete_details=SimpleNamespace(reason="max_output_tokens"))
+            with self.assertRaises(ConsultationError) as caught:
+                answer("q", evidence)
+            self.assertEqual(caught.exception.reason_code, "output_limit")
+            client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps({"answer": "x", "citations": [{"id": "1", "quote": "invented", "clause": None}]}))
+            with self.assertRaises(ConsultationError) as caught:
+                answer("q", evidence)
+            self.assertEqual(caught.exception.reason_code, "quote_mismatch")
+
+    def test_rag_failure_does_not_consume_consultation(self):
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", side_effect=ValueError("PRIVATE")), patch.object(ui, "answer") as model:
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            app.text_area(key="intelligence_question").set_value("Question").run()
+            app.button(key="intelligence_answer").click().run()
+            self.assertFalse(app.exception)
+            self.assertNotIn("intelligence_requests", app.session_state)
+            self.assertIn("stage_error", app.error[0].value)
+            self.assertNotIn("PRIVATE", app.error[0].value)
+            model.assert_not_called()
+
+
+class IntelligenceNavigationTest(unittest.TestCase):
+    def setUp(self):
+        from test_agent_settings import AgentSettingsInterfaceTest
+        AgentSettingsInterfaceTest.setUp(self)
+
+    def test_navigation_preserves_sources_draft_history_answers_and_counter(self):
+        def fake_answer(question, evidence, language, *, before_llm):
+            before_llm()
+            return {"answer": "Saved AI answer", "citations": []}, []
+        with patch.object(ui, "retrieve_regulations", return_value=[{"source": "s", "text": "t", "kind": "regulation"}]), patch.object(ui, "answer", side_effect=fake_answer) as model:
+            app = AppTest.from_string("import streamlit_app as ui\nui.main()").run(timeout=20)
+            app.radio(key="main_section").set_value("Project Intelligence").run()
+            app.text_area(key="intelligence_question").set_value("First question").run()
+            app.button(key="intelligence_answer").click().run()
+            app.selectbox(key="intelligence_scope").set_value("archive").run()
+            app.text_area(key="intelligence_question").set_value("Unsent draft").run()
+            for section in ("Агент", "Дополнительно", "Project Intelligence"):
+                app.radio(key="main_section").set_value(section).run(timeout=20)
+                self.assertFalse(app.exception, app.exception)
+            self.assertEqual(app.selectbox(key="intelligence_scope").value, "archive")
+            self.assertEqual(app.text_area(key="intelligence_question").value, "Unsent draft")
+            self.assertEqual(app.session_state["intelligence_requests"], 1)
+            self.assertEqual(app.session_state["intelligence_chat"][0]["result"]["answer"], "Saved AI answer")
+            app.selectbox(key="intelligence_recent_select").set_value("First question").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.text_area(key="intelligence_question").value, "First question")
+            app.selectbox(key="ui_language").set_value("EN").run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.text_area(key="intelligence_question").value, "First question")
+            app.button(key="intelligence_local_search").click().run()
+            self.assertFalse(app.exception)
+            self.assertEqual(app.session_state["intelligence_requests"], 1)
+            model.assert_called_once()
+            self.api.assert_not_called()

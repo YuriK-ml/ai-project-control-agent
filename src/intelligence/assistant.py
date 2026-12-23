@@ -1,6 +1,7 @@
 """Bounded one-request consultation, separate from the Project Agent and archives."""
 
 import json
+import os
 
 from src.agent.analyzer import MODEL
 
@@ -8,6 +9,18 @@ from src.agent.analyzer import MODEL
 MAX_CONTEXT = 24000
 MAX_REQUEST = 2000
 MAX_SESSION_REQUESTS = 10
+
+
+class ConsultationError(ValueError):
+    """Only fixed diagnostic codes; never includes evidence or provider messages."""
+
+    def __init__(self, stage, reason_code):
+        super().__init__(reason_code)
+        self.stage, self.reason_code = stage, reason_code
+
+
+def _fail(stage, code):
+    raise ConsultationError(stage, code)
 
 
 def retrieve_regulations(root, query):
@@ -32,13 +45,13 @@ def bounded_evidence(evidence):
     return result
 
 
-def answer(question, evidence, language="ru"):
+def answer(question, evidence, language="ru", *, before_llm=None):
     """No tools, retries, archive writes or second translation/model request."""
     if language not in ("ru", "en") or not question.strip() or len(question) > MAX_REQUEST:
-        raise ValueError("Invalid consultation request")
+        _fail("preparation", "invalid_request")
     evidence = bounded_evidence(evidence)
     if not evidence:
-        raise ValueError("No supporting evidence")
+        _fail("preparation", "no_evidence")
     schema = {"type": "object", "properties": {
         "answer": {"type": "string"},
         "citations": {"type": "array", "items": {"type": "object", "properties": {
@@ -57,26 +70,51 @@ def answer(question, evidence, language="ru"):
         "prove incident identity, resolution or factual schedule/progress/risk changes. Preserve project, "
         "task and document names. Answer in " + ("English." if language == "en" else "Russian.")
     )
-    from openai import OpenAI
-    with OpenAI(max_retries=0, timeout=60.0) as client:
-        response = client.responses.create(
-            model=MODEL, instructions=instructions, store=False, max_output_tokens=3000,
-            input=json.dumps({"question": question, "evidence": evidence}, ensure_ascii=False),
-            text={"format": {"type": "json_schema", "name": "knowledge_consultation",
-                             "strict": True, "schema": schema}})
+    from openai import (OpenAI, AuthenticationError, RateLimitError, APITimeoutError,
+                        APIConnectionError, BadRequestError, APIError)
+    try:
+        with OpenAI(api_key=os.environ.get("OPENAI_API_KEY"), max_retries=0, timeout=60.0) as client:
+            payload = json.dumps({"question": question, "evidence": evidence}, ensure_ascii=False)
+            if before_llm is not None:
+                before_llm()
+            response = client.responses.create(
+                model=MODEL, instructions=instructions, store=False, max_output_tokens=3000,
+                input=payload,
+                text={"format": {"type": "json_schema", "name": "knowledge_consultation",
+                                 "strict": True, "schema": schema}})
+    except ConsultationError:
+        raise
+    except (AuthenticationError, RateLimitError, APITimeoutError, APIConnectionError, BadRequestError) as error:
+        code = {AuthenticationError: "api_authentication", RateLimitError: "api_rate_limit",
+                APITimeoutError: "api_timeout", APIConnectionError: "api_connection",
+                BadRequestError: "api_rejected"}
+        _fail("llm", next(value for kind, value in code.items() if isinstance(error, kind)))
+    except APIError:
+        _fail("llm", "api_error")
+    except Exception:
+        if not os.environ.get("OPENAI_API_KEY"):
+            _fail("configuration", "api_key_missing")
+        raise
     if response.status != "completed":
-        raise ValueError("Incomplete consultation")
-    result = json.loads(response.output_text)
+        reason = getattr(getattr(response, "incomplete_details", None), "reason", None)
+        _fail("response", "output_limit" if reason == "max_output_tokens" else "response_incomplete")
+    try:
+        result = json.loads(response.output_text)
+    except (ValueError, TypeError):
+        _fail("validation", "invalid_json")
     if not isinstance(result, dict) or set(result) != {"answer", "citations"} or not isinstance(result["answer"], str) or not isinstance(result["citations"], list):
-        raise ValueError("Invalid consultation")
+        _fail("validation", "invalid_shape")
     sources = {e["id"]: e for e in evidence}
     for citation in result["citations"]:
         if not isinstance(citation, dict) or set(citation) != {"id", "quote", "clause"}:
-            raise ValueError("Invalid citation")
-        source = sources.get(citation["id"])
+            _fail("validation", "invalid_citation")
+        source = sources.get(citation["id"]) if isinstance(citation["id"], str) else None
         quote, clause = citation["quote"], citation["clause"]
-        if (source is None or not isinstance(quote, str) or not quote.strip() or quote not in source["text"]
-                or (clause is not None and (not isinstance(clause, str) or not clause.strip()
-                                          or clause not in quote or source["kind"] != "regulation"))):
-            raise ValueError("Unverified citation")
+        if source is None:
+            _fail("validation", "unknown_source")
+        if not isinstance(quote, str) or not quote.strip() or quote not in source["text"]:
+            _fail("validation", "quote_mismatch")
+        if clause is not None and (not isinstance(clause, str) or not clause.strip()
+                                  or clause not in quote or source["kind"] != "regulation"):
+            _fail("validation", "clause_mismatch")
     return result, evidence

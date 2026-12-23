@@ -1,6 +1,7 @@
 """Project Intelligence presentation; existing agent workflows remain independent."""
 
 from datetime import date
+import logging
 
 import streamlit as st
 
@@ -8,16 +9,64 @@ import ui_access as access
 from ui_localization import language, tr
 from src.intelligence.archive import archive_rows, search_archive, select_rows, summarize
 from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_evidence,
-                                        retrieve_regulations)
+                                        retrieve_regulations, ConsultationError)
+
+
+logger = logging.getLogger(__name__)
+
+
+def _check_access():
+    access.require_modify()
+    if st.session_state.get("intelligence_requests", 0) >= MAX_SESSION_REQUESTS:
+        raise ConsultationError("access", "session_limit")
 
 
 def _reserve():
     # Recheck on submission, not merely through disabled widget state.
-    access.require_modify()
+    _check_access()
     used = st.session_state.get("intelligence_requests", 0)
-    if used >= MAX_SESSION_REQUESTS:
-        raise ValueError("Consultation session limit reached")
     st.session_state["intelligence_requests"] = used + 1
+
+
+def _diagnose(error, stage):
+    if isinstance(error, ConsultationError):
+        stage, code = error.stage, error.reason_code
+    elif isinstance(error, PermissionError):
+        stage, code = "access", "access_denied"
+    else:
+        code = "stage_error"
+    # No exception message, traceback, identifiers, query or evidence.
+    logger.warning("Project Intelligence stage=%s reason_code=%s", stage, code)
+    labels = {"access": "Доступ и лимит", "archive": "Архив отчётов", "rag": "Нормативный поиск",
+              "configuration": "Подключение к AI", "preparation": "Подготовка контекста",
+              "llm": "Запрос к AI", "response": "Ответ AI", "validation": "Проверка ответа AI"}
+    st.error(tr("Не удалось выполнить консультацию. Этап: {stage}. Код: {code}.",
+                stage=tr(labels.get(stage, "Подготовка контекста")), code=code))
+
+
+def _remember_scope():
+    st.session_state["intelligence_saved_scope"] = st.session_state["intelligence_scope"]
+
+
+def _remember_question():
+    st.session_state["intelligence_saved_question"] = st.session_state["intelligence_question"]
+
+
+def _restore_question():
+    question = st.session_state.get("intelligence_recent_select")
+    if question is not None:
+        st.session_state["intelligence_saved_question"] = question
+        st.session_state["intelligence_question"] = question
+
+
+def _remember_recent(question):
+    if question.strip():
+        previous = st.session_state.get("intelligence_recent_questions", [])
+        st.session_state["intelligence_recent_questions"] = [question] + [q for q in previous if q != question][:19]
+
+
+def _counter():
+    st.caption(tr("AI-консультации: использовано {used} из 10", used=st.session_state.get("intelligence_requests", 0)))
 
 
 def _show_answer(result, evidence):
@@ -34,11 +83,14 @@ def _show_answer(result, evidence):
 
 def render_intelligence(root):
     st.header("Project Intelligence")
+    # Render before the tabs so both paid actions share this visible counter.
+    counter = st.empty()
+    st.caption(tr("Лимит текущего сеанса, независим от запусков Project Agent"))
     st.caption(tr("Исторические AI-оценки не являются независимо подтверждёнными фактами. Сводка не заменяет управление портфелем."))
     try:
         rows, errors = archive_rows(root / "data/analysis_runs")
-    except (OSError, ValueError):
-        st.error(tr("Архив недоступен."))
+    except (OSError, ValueError) as error:
+        _diagnose(error, "archive")
         rows, errors = [], 0
     if errors:
         st.warning(tr("Повреждённых записей пропущено: {count}", count=errors))
@@ -47,48 +99,68 @@ def render_intelligence(root):
         _knowledge(root, rows)
     with portfolio:
         _portfolio(rows)
+    with counter:
+        _counter()
 
 
 def _knowledge(root, rows):
-    scope_labels = {"both": tr("Оба источника"), "regulations": tr("Нормативные документы"),
+    scope_labels = {"both": tr("Корпоративные документы и отчёты"), "regulations": tr("Нормативные документы"),
                     "archive": tr("Архив отчётов")}
-    scope = st.selectbox(tr("Область поиска"), ("both", "regulations", "archive"),
-                         format_func=scope_labels.__getitem__, key="intelligence_scope")
-    st.caption(tr("Локальный поиск бесплатен. Ответ: один LLM-вызов; до 10 запросов за сеанс, до 3 нормативных фрагментов и 5 архивных совпадений."))
+    saved_scope = st.session_state.get("intelligence_saved_scope", "both")
+    st.session_state.setdefault("intelligence_scope", saved_scope if saved_scope in scope_labels else "both")
+    scope = st.selectbox(tr("Источники информации"), ("both", "regulations", "archive"),
+                         format_func=scope_labels.__getitem__, key="intelligence_scope", on_change=_remember_scope)
+    st.caption(tr("Ответы формируются на основе корпоративных документов и сохранённых отчётов с указанием источников"))
     for message in st.session_state.get("intelligence_chat", []):
         with st.chat_message("user"):
             st.text(message["question"])
         with st.chat_message("assistant"):
             _show_answer(message["result"], message["evidence"])
-    question = st.text_area(tr("Вопрос"), max_chars=2000, key="intelligence_question")
-    if st.button(tr("Найти в архиве"), key="intelligence_local_search"):
-        matches = search_archive(rows, question)
+    recent = st.session_state.get("intelligence_recent_questions", [])
+    if recent:
+        recent_labels = {q: q[:80] for q in recent}
+        recent_labels[None] = tr("Выберите вопрос")
+        st.selectbox(tr("Недавние вопросы"), [None, *recent], format_func=recent_labels.__getitem__,
+                     key="intelligence_recent_select", on_change=_restore_question)
+    st.session_state.setdefault("intelligence_question", st.session_state.get("intelligence_saved_question", ""))
+    question = st.text_area(tr("Ваш вопрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
+    if st.button(tr("Поиск по архиву"), key="intelligence_local_search"):
+        _remember_recent(question)
+        try:
+            matches = search_archive(rows, question)
+        except Exception as error:
+            _diagnose(error, "archive")
+            matches = []
         if not matches:
             st.info(tr("Подтверждающие сведения не найдены."))
         for match in matches:
             st.text(f'{match["source"]} · {match["analysis_date"]} · {match["title"]} · {match["run_id"]}')
             st.text(match["text"])
-    if st.button(tr("Получить ответ с источниками"), key="intelligence_answer", disabled=not access.can_modify() or not question.strip()):
+    if st.button(tr("Получить AI-ответ"), key="intelligence_answer", disabled=not access.can_modify() or not question.strip()):
+        stage = "access"
         try:
-            _reserve()
+            _check_access()
+            _remember_recent(question)
             evidence = []
             if scope != "archive":
+                stage = "rag"
                 evidence.extend(retrieve_regulations(root, question))
             if scope != "regulations":
+                stage = "archive"
                 evidence.extend(search_archive(rows, question))
             if not evidence:
                 st.info(tr("Подтверждающие сведения не найдены."))
                 return
-            result, evidence = answer(question, evidence, language().lower())
+            stage = "llm"
+            result, evidence = answer(question, evidence, language().lower(), before_llm=_reserve)
             history = st.session_state.get("intelligence_chat", [])
             st.session_state["intelligence_chat"] = (history + [{"question": question, "result": result, "evidence": evidence}])[-10:]
             with st.chat_message("user"):
                 st.text(question)
             with st.chat_message("assistant"):
                 _show_answer(result, evidence)
-        except Exception:
-            # No API messages, response text, private paths or credentials in UI.
-            st.error(tr("Консультация недоступна: проверьте доступ, лимит сеанса, источники и подключение к API."))
+        except Exception as error:
+            _diagnose(error, stage)
 
 
 def _portfolio(rows):
@@ -126,8 +198,10 @@ def _portfolio(rows):
     st.info(tr("Архивных AI-оценок недостаточно для вывода о фактической динамике сроков, прогресса или устранении рисков."))
     st.caption(tr("Сводное заключение использует ограниченную выборку; полный состав показан в таблице. До 10 платных запросов за сеанс совместно с ассистентом."))
     if st.button(tr("Сформировать сводное заключение"), key="intelligence_summary", disabled=not access.can_modify() or not chosen):
+        stage = "access"
         try:
-            _reserve()
+            _check_access()
+            stage = "preparation"
             evidence = []
             for row in chosen:
                 evidence.append({"kind": "archive", "source": row["name"], "run_id": row["run_id"],
@@ -135,12 +209,13 @@ def _portfolio(rows):
                                  "text": row["assessment"] + "\n" + "\n".join(
                                      i["title"] + ": " + i["recommended_action"] for i in row["issues"])})
             evidence = bounded_evidence(evidence)
+            stage = "llm"
             st.session_state["intelligence_portfolio_answer"] = {
                 "selection": [(r["run_id"], r["project_key"]) for r in chosen],
                 "response": answer("Summarize the selected historical project assessments, priorities and actions. "
-                                   "State the evidence coverage and limitations; do not infer factual trends.", evidence, language().lower())}
-        except Exception:
-            st.error(tr("Консультация недоступна: проверьте доступ, лимит сеанса, источники и подключение к API."))
+                                   "State the evidence coverage and limitations; do not infer factual trends.", evidence, language().lower(), before_llm=_reserve)}
+        except Exception as error:
+            _diagnose(error, stage)
     saved = st.session_state.get("intelligence_portfolio_answer")
     if saved and saved["selection"] == [(r["run_id"], r["project_key"]) for r in chosen]:
         st.caption(tr("Источников в контексте заключения: {count}", count=len(saved["response"][1])))

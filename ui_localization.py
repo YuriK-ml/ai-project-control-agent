@@ -5,6 +5,21 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Источники информации": "Information sources",
+    "Корпоративные документы и отчёты": "Corporate documents and reports",
+    "Ваш вопрос": "Your question", "Поиск по архиву": "Search archive",
+    "Получить AI-ответ": "Get AI answer",
+    "Ответы формируются на основе корпоративных документов и сохранённых отчётов с указанием источников":
+        "Answers are based on corporate documents and saved reports, with source references",
+    "Недавние вопросы": "Recent questions", "Выберите вопрос": "Select a question",
+    "AI-консультации: использовано {used} из 10": "AI consultations: {used} of 10 used",
+    "Лимит текущего сеанса, независим от запусков Project Agent":
+        "Current session limit, independent of Project Agent runs",
+    "Не удалось выполнить консультацию. Этап: {stage}. Код: {code}.":
+        "Consultation failed. Stage: {stage}. Code: {code}.",
+    "Доступ и лимит": "Access and limit", "Нормативный поиск": "Regulatory search",
+    "Подключение к AI": "AI configuration", "Подготовка контекста": "Context preparation",
+    "Запрос к AI": "AI request", "Ответ AI": "AI response", "Проверка ответа AI": "AI response validation",
     "Ассистент знаний": "Knowledge Assistant", "Портфельная аналитика": "Portfolio Analytics",
     "Исторические AI-оценки не являются независимо подтверждёнными фактами. Сводка не заменяет управление портфелем.":
         "Historical AI assessments are not independently verified facts. A summary does not replace portfolio management.",
