@@ -65,16 +65,18 @@ class IntelligenceTest(unittest.TestCase):
     def test_one_model_call_sources_language_and_no_archive_write(self):
         evidence = [{"kind": "regulation", "source": "Policy.docx", "text": "7. Create a baseline."}]
         for language in ("ru", "en"):
-            result = {"answer": "Supported answer", "citations": [{"id": "1", "quote": evidence[0]["text"], "clause": "7."}]}
+            result = {"answer": "Supported answer", "citations": [{"id": "1"}]}
             client = MagicMock()
             client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps(result))
             with patch("openai.OpenAI") as constructor:
                 constructor.return_value.__enter__.return_value = client
                 actual, sources = answer("Baseline requirements?", evidence, language)
-            self.assertEqual(actual, result)
+            self.assertEqual(actual["citations"], [{"id": "1", "quote": evidence[0]["text"], "clause": None}])
             self.assertEqual(sources[0]["source"], "Policy.docx")
             client.responses.create.assert_called_once()
             self.assertIn("English." if language == "en" else "Russian.", client.responses.create.call_args.kwargs["instructions"])
+            schema = client.responses.create.call_args.kwargs["text"]["format"]["schema"]
+            self.assertEqual(set(schema["properties"]["citations"]["items"]["properties"]), {"id"})
             self.assertFalse(self.directory.exists())
 
     def test_no_answer_and_unverified_citations(self):
@@ -84,7 +86,7 @@ class IntelligenceTest(unittest.TestCase):
             constructor.return_value.__enter__.return_value = client
             client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps({"answer": "No evidence", "citations": []}))
             self.assertEqual(answer("unrelated", evidence)[0]["citations"], [])
-            for citation in ({"id": "2", "quote": "Baseline", "clause": None},
+            for citation in ({"id": "2"},
                              {"id": "1", "quote": "invented", "clause": None},
                              {"id": "1", "quote": "Baseline", "clause": "9"}):
                 client.responses.create.return_value.output_text = json.dumps({"answer": "x", "citations": [citation]})
@@ -107,6 +109,40 @@ class IntelligenceTest(unittest.TestCase):
             with patch("src.rag.search.search", return_value=[{"source": "Policy.docx", "text": "Evidence"}]) as search:
                 self.assertEqual(retrieve_regulations(self.root, "q")[0]["source"], "Policy.docx")
                 self.assertEqual(search.call_args.kwargs["top_k"], 3)
+
+    def test_original_excerpts_are_quoted_without_model_transcription(self):
+        evidence = [{"kind": "regulation", "source": "Policy.docx", "text": '7. Создаёт\u00a0«базовый» план.\nСверяет выполнение.'},
+                    {"kind": "archive", "source": "Project", "text": 'Historical assessment:\n  Check schedule.'}]
+        client = MagicMock()
+        client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps(
+            {"answer": "A paraphrased assessment", "citations": [{"id": "1"}, {"id": "2"}]}))
+        with patch("openai.OpenAI") as constructor:
+            constructor.return_value.__enter__.return_value = client
+            result, supplied = answer("Question", evidence)
+        self.assertEqual([c["quote"] for c in result["citations"]], [e["text"] for e in evidence])
+        self.assertTrue(all(c["clause"] is None for c in result["citations"]))
+        self.assertEqual(result["answer"], "A paraphrased assessment")
+        self.assertEqual([s["id"] for s in supplied], ["1", "2"])
+        client.responses.create.assert_called_once()
+
+    def test_selected_sources_spinner_and_independent_report_search(self):
+        archive = {"kind": "archive", "source": "Project", "run_id": "synthetic", "analysis_date": "2026-01-01", "title": "Issue", "text": "Archive evidence"}
+        for scope in ("both", "regulations", "archive"):
+            with self.subTest(scope=scope), patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", return_value=[{"kind": "regulation", "source": "Policy", "text": "Rule"}]) as rag, patch.object(ui, "search_archive", return_value=[archive]) as search, patch.object(ui, "answer", return_value=({"answer": "AI answer", "citations": []}, [])) as model, patch.object(ui.st, "spinner") as spinner:
+                app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+                app.selectbox(key="intelligence_scope").set_value(scope).run()
+                app.text_area(key="intelligence_question").set_value("Question").run()
+                app.button(key="intelligence_answer").click().run()
+                self.assertFalse(app.exception, app.exception)
+                self.assertEqual(rag.call_count, int(scope != "archive"))
+                self.assertEqual(search.call_count, int(scope != "regulations"))
+                model.assert_called_once()
+                spinner.assert_called_once_with("Ищу информацию и формирую ответ…")
+                app.button(key="intelligence_local_search").click().run()
+                self.assertFalse(app.exception)
+                self.assertEqual(app.button(key="intelligence_local_search").label, "Найти в отчётах")
+                self.assertIn("Совпадения из архива отчётов", [c.value for c in app.caption])
+                model.assert_called_once()
 
     def test_permission_and_session_limits_rechecked(self):
         state = {}
@@ -186,9 +222,9 @@ class IntelligenceTest(unittest.TestCase):
     def test_diagnostics_do_not_expose_exception_or_evidence(self):
         with patch.object(ui.st, "error") as display, self.assertLogs("ui_intelligence", level="WARNING") as logs:
             ui._diagnose(RuntimeError("PRIVATE query secret /server/path"), "rag")
-            ui._diagnose(ConsultationError("validation", "quote_mismatch"), "llm")
+            ui._diagnose(ConsultationError("validation", "unknown_source"), "llm")
         self.assertIn("stage=rag reason_code=stage_error", logs.output[0])
-        self.assertIn("stage=validation reason_code=quote_mismatch", logs.output[1])
+        self.assertIn("stage=validation reason_code=unknown_source", logs.output[1])
         self.assertNotIn("PRIVATE", str(display.call_args_list) + str(logs.output))
 
     def test_api_and_validation_reason_codes(self):
@@ -207,10 +243,10 @@ class IntelligenceTest(unittest.TestCase):
             with self.assertRaises(ConsultationError) as caught:
                 answer("q", evidence)
             self.assertEqual(caught.exception.reason_code, "output_limit")
-            client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps({"answer": "x", "citations": [{"id": "1", "quote": "invented", "clause": None}]}))
+            client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps({"answer": "x", "citations": [{"id": "2"}]}))
             with self.assertRaises(ConsultationError) as caught:
                 answer("q", evidence)
-            self.assertEqual(caught.exception.reason_code, "quote_mismatch")
+            self.assertEqual(caught.exception.reason_code, "unknown_source")
 
     def test_rag_failure_does_not_consume_consultation(self):
         with patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", side_effect=ValueError("PRIVATE")), patch.object(ui, "answer") as model:
@@ -247,7 +283,8 @@ class IntelligenceNavigationTest(unittest.TestCase):
             self.assertEqual(app.text_area(key="intelligence_question").value, "Unsent draft")
             self.assertEqual(app.session_state["intelligence_requests"], 1)
             self.assertEqual(app.session_state["intelligence_chat"][0]["result"]["answer"], "Saved AI answer")
-            app.selectbox(key="intelligence_recent_select").set_value("First question").run()
+            self.assertEqual(app.button(key="intelligence_recent_0").help, "First question")
+            app.button(key="intelligence_recent_0").click().run()
             self.assertFalse(app.exception)
             self.assertEqual(app.text_area(key="intelligence_question").value, "First question")
             app.selectbox(key="ui_language").set_value("EN").run()

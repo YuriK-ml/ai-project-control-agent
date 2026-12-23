@@ -5,6 +5,10 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Ищу информацию и формирую ответ…": "Searching for information and preparing an answer…",
+    "Формирую портфельное заключение…": "Preparing the portfolio overview…",
+    "Найти в отчётах": "Search reports",
+    "Совпадения из архива отчётов": "Matches from the report archive",
     "Источники информации": "Information sources",
     "Корпоративные документы и отчёты": "Corporate documents and reports",
     "Ваш вопрос": "Your question", "Поиск по архиву": "Search archive",

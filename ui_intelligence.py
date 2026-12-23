@@ -52,11 +52,9 @@ def _remember_question():
     st.session_state["intelligence_saved_question"] = st.session_state["intelligence_question"]
 
 
-def _restore_question():
-    question = st.session_state.get("intelligence_recent_select")
-    if question is not None:
-        st.session_state["intelligence_saved_question"] = question
-        st.session_state["intelligence_question"] = question
+def _restore_question(question):
+    st.session_state["intelligence_saved_question"] = question
+    st.session_state["intelligence_question"] = question
 
 
 def _remember_recent(question):
@@ -78,7 +76,7 @@ def _show_answer(result, evidence):
         st.text(source["source"] + (" · " + citation["clause"] if citation["clause"] else ""))
         if source["kind"] == "archive":
             st.caption(f'{source["analysis_date"]} · {source["title"]} · {source["run_id"]}')
-        st.text(citation["quote"])
+        st.text(source["text"])
 
 
 def render_intelligence(root):
@@ -118,14 +116,16 @@ def _knowledge(root, rows):
             _show_answer(message["result"], message["evidence"])
     recent = st.session_state.get("intelligence_recent_questions", [])
     if recent:
-        recent_labels = {q: q[:80] for q in recent}
-        recent_labels[None] = tr("Выберите вопрос")
-        st.selectbox(tr("Недавние вопросы"), [None, *recent], format_func=recent_labels.__getitem__,
-                     key="intelligence_recent_select", on_change=_restore_question)
+        st.caption(tr("Недавние вопросы"))
+        for index, previous in enumerate(recent):
+            label = previous[:77] + "…" if len(previous) > 80 else previous
+            st.button(label, key=f"intelligence_recent_{index}", help=previous,
+                      on_click=_restore_question, args=(previous,), type="tertiary")
     st.session_state.setdefault("intelligence_question", st.session_state.get("intelligence_saved_question", ""))
     question = st.text_area(tr("Ваш вопрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
-    if st.button(tr("Поиск по архиву"), key="intelligence_local_search"):
+    if st.button(tr("Найти в отчётах"), key="intelligence_local_search"):
         _remember_recent(question)
+        st.caption(tr("Совпадения из архива отчётов"))
         try:
             matches = search_archive(rows, question)
         except Exception as error:
@@ -141,18 +141,19 @@ def _knowledge(root, rows):
         try:
             _check_access()
             _remember_recent(question)
-            evidence = []
-            if scope != "archive":
-                stage = "rag"
-                evidence.extend(retrieve_regulations(root, question))
-            if scope != "regulations":
-                stage = "archive"
-                evidence.extend(search_archive(rows, question))
-            if not evidence:
-                st.info(tr("Подтверждающие сведения не найдены."))
-                return
-            stage = "llm"
-            result, evidence = answer(question, evidence, language().lower(), before_llm=_reserve)
+            with st.spinner(tr("Ищу информацию и формирую ответ…")):
+                evidence = []
+                if scope != "archive":
+                    stage = "rag"
+                    evidence.extend(retrieve_regulations(root, question))
+                if scope != "regulations":
+                    stage = "archive"
+                    evidence.extend(search_archive(rows, question))
+                if not evidence:
+                    st.info(tr("Подтверждающие сведения не найдены."))
+                    return
+                stage = "llm"
+                result, evidence = answer(question, evidence, language().lower(), before_llm=_reserve)
             history = st.session_state.get("intelligence_chat", [])
             st.session_state["intelligence_chat"] = (history + [{"question": question, "result": result, "evidence": evidence}])[-10:]
             with st.chat_message("user"):
@@ -210,10 +211,11 @@ def _portfolio(rows):
                                      i["title"] + ": " + i["recommended_action"] for i in row["issues"])})
             evidence = bounded_evidence(evidence)
             stage = "llm"
-            st.session_state["intelligence_portfolio_answer"] = {
-                "selection": [(r["run_id"], r["project_key"]) for r in chosen],
-                "response": answer("Summarize the selected historical project assessments, priorities and actions. "
-                                   "State the evidence coverage and limitations; do not infer factual trends.", evidence, language().lower(), before_llm=_reserve)}
+            with st.spinner(tr("Формирую портфельное заключение…")):
+                st.session_state["intelligence_portfolio_answer"] = {
+                    "selection": [(r["run_id"], r["project_key"]) for r in chosen],
+                    "response": answer("Summarize the selected historical project assessments, priorities and actions. "
+                                       "State the evidence coverage and limitations; do not infer factual trends.", evidence, language().lower(), before_llm=_reserve)}
         except Exception as error:
             _diagnose(error, stage)
     saved = st.session_state.get("intelligence_portfolio_answer")
