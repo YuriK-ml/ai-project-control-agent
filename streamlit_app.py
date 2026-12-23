@@ -621,7 +621,7 @@ def update_new_report_language():
     # Otherwise the browser can retain labels no longer present in the options.
     st.session_state["main_section"] = st.session_state.get("main_section", "Агент")
     selected_job = st.session_state.get("agent_job_select")
-    for key in ("agent_job_select", "agent_job_interval_" + (selected_job or "new")):
+    for key in ("agent_job_select", "agent_job_interval_" + (selected_job or "new"), "intelligence_scope"):
         if key in st.session_state:
             st.session_state[key] = st.session_state[key]
     # A new, unsaved job starts in the UI language; saved jobs remain independent.
@@ -647,15 +647,19 @@ def main() -> None:
     st.image(str(project_root / "assets" / banner), width="stretch")
     navigation, locale = st.columns([5, 1], gap="small", vertical_alignment="center")
     with navigation:
-        section = st.radio(tr("Раздел"), ("Агент", "Дополнительно"), horizontal=True,
+        section = st.radio(tr("Раздел"), ("Агент", "Дополнительно", "Project Intelligence"), horizontal=True,
                            label_visibility="collapsed", key="main_section",
-                           format_func={key: tr(key) for key in ("Агент", "Дополнительно")}.__getitem__)
+                           format_func={key: tr(key) for key in ("Агент", "Дополнительно", "Project Intelligence")}.__getitem__)
     with locale:
         with st.container(horizontal=True, horizontal_alignment="right"):
             st.selectbox("RU / EN", ("RU", "EN"), key="ui_language", width=100,
                          label_visibility="collapsed", on_change=update_new_report_language)
     if section == "Агент":
         render_agent_settings(project_root, schedule_options(fixtures))
+        return
+    if section == "Project Intelligence":
+        from ui_intelligence import render_intelligence
+        render_intelligence(project_root)
         return
     # Default tabs switch entirely in the browser: the dataframe stays mounted.
     reports, schedules, knowledge = st.tabs([tr("Отчёты"), tr("Графики проектов"), tr("База знаний (RAG)")])

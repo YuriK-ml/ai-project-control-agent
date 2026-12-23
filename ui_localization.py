@@ -5,6 +5,35 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Ассистент знаний": "Knowledge Assistant", "Портфельная аналитика": "Portfolio Analytics",
+    "Исторические AI-оценки не являются независимо подтверждёнными фактами. Сводка не заменяет управление портфелем.":
+        "Historical AI assessments are not independently verified facts. A summary does not replace portfolio management.",
+    "Архив недоступен.": "Archive unavailable.",
+    "Повреждённых записей пропущено: {count}": "Invalid records skipped: {count}",
+    "Область поиска": "Search scope", "Оба источника": "Both sources",
+    "Нормативные документы": "Regulatory documents", "Архив отчётов": "Report archive",
+    "Локальный поиск бесплатен. Ответ: один LLM-вызов; до 10 запросов за сеанс, до 3 нормативных фрагментов и 5 архивных совпадений.":
+        "Local search is free. Answers use one LLM call; up to 10 requests per session, 3 regulatory excerpts and 5 archive matches.",
+    "Вопрос": "Question", "Найти в архиве": "Search archive",
+    "Подтверждающие сведения не найдены.": "No supporting evidence found.",
+    "Получить ответ с источниками": "Answer with sources",
+    "Консультация недоступна: проверьте доступ, лимит сеанса, источники и подключение к API.":
+        "Consultation unavailable: check permissions, session limit, sources and API connectivity.",
+    "Успешных архивных анализов пока нет.": "No successful archived analyses yet.",
+    "Проекты для сводки": "Projects to summarize", "С даты анализа": "Analysis date from",
+    "По дату анализа": "Analysis date to", "Начало периода должно быть не позже окончания.": "Start date must not follow end date.",
+    "Проектов: {projects}; запусков: {runs}; упоминаний проблем: {issues}; различных точных формулировок: {distinct}.":
+        "Projects: {projects}; runs: {runs}; issue occurrences: {issues}; distinct exact formulations: {distinct}.",
+    "Повторы — одинаковые формулировки и ссылки в разных отчётах, не уникальные непрерывные инциденты. Изменение числа AI-замечаний не доказывает изменение состояния проектов.":
+        "Repetitions are identical wording and references across reports, not unique continuous incidents. Changes in AI issue counts do not prove project state changes.",
+    "Проблема": "Issue", "Рекомендация": "Recommendation", "Отчёт": "Report", "Дата анализа": "Analysis date",
+    "Повторяющиеся формулировки": "Repeated formulations",
+    "Архивных AI-оценок недостаточно для вывода о фактической динамике сроков, прогресса или устранении рисков.":
+        "Archived AI assessments cannot establish factual changes in dates, progress or risk resolution.",
+    "Сводное заключение использует ограниченную выборку; полный состав показан в таблице. До 10 платных запросов за сеанс совместно с ассистентом.":
+        "The conclusion uses a bounded sample; the full selection is shown in the table. Up to 10 paid requests per session shared with the assistant.",
+    "Сформировать сводное заключение": "Generate management overview", "Оценка проекта": "Project assessment",
+    "Источников в контексте заключения: {count}": "Sources in the overview context: {count}",
     "Доступ запрещён: имя авторизованного пользователя не подтверждено сервером.":
         "Access denied: the server has not confirmed an authenticated user.",
     "Режим просмотра — изменение данных недоступно": "Read-only mode — changes are unavailable",

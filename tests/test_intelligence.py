@@ -1,0 +1,170 @@
+import json
+import ast
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+from streamlit.testing.v1 import AppTest
+
+from src.agent.result import validate_result
+from src.agent.trace import new_run, save_run
+from src.intelligence.archive import archive_rows, select_rows, summarize, search_archive
+from src.intelligence.assistant import answer, bounded_evidence, retrieve_regulations, MAX_CONTEXT
+from report_helpers import schedules, report, issue
+import ui_intelligence as ui
+
+
+class IntelligenceTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.directory = self.root / "data/analysis_runs"
+        self.schedules = schedules(2)
+
+    def saved(self, day, status="completed"):
+        value = new_run("agent", self.schedules, {s.version_id: [] for s in self.schedules}, day, "mock")
+        value["status"] = status
+        if status == "completed":
+            value["management_result"] = validate_result(
+                json.dumps(report(("v1", "v2"), [issue(), issue("v2", priority="high")])), self.schedules, [])
+        return save_run(value, self.directory)
+
+    def test_validated_archive_period_priorities_and_exact_repetitions(self):
+        self.saved(date(2026, 1, 1))
+        self.saved(date(2026, 1, 2))
+        self.saved(date(2026, 1, 3), "failed")
+        (self.directory / "broken.json").write_text("{}")
+        rows, errors = archive_rows(self.directory)
+        self.assertEqual(errors, 1)
+        keys = {r["project_key"] for r in rows}
+        chosen = select_rows(rows, keys, date(2026, 1, 1), date(2026, 1, 2))
+        summary = summarize(chosen)
+        self.assertEqual((summary["projects"], summary["runs"], summary["issue_occurrences"], summary["distinct_formulations"]), (2, 2, 4, 2))
+        self.assertEqual(summary["priorities"], {"medium": 2, "high": 2})
+        self.assertEqual(len(summary["repeated"]), 2)
+        self.assertEqual(len(search_archive(rows, "исполнение")), 4)
+        self.assertEqual(search_archive(rows, "unrelated"), [])
+        self.assertEqual(len(select_rows(rows, [next(iter(keys))], date(2026, 1, 2), date(2026, 1, 2))), 1)
+        with self.assertRaises(ValueError):
+            select_rows(rows, keys, date(2026, 2, 1), date(2026, 1, 1))
+
+    def test_equal_names_do_not_merge_identity(self):
+        self.saved(date(2026, 1, 1))
+        rows, _ = archive_rows(self.directory)
+        for row in rows:
+            row["name"] = "Same name"
+        self.assertEqual(summarize(rows)["projects"], 2)
+        rows[1]["project_key"] = ("project_server", rows[0]["project_key"][1])
+        self.assertEqual(summarize(rows)["projects"], 2)
+
+    def test_one_model_call_sources_language_and_no_archive_write(self):
+        evidence = [{"kind": "regulation", "source": "Policy.docx", "text": "7. Create a baseline."}]
+        for language in ("ru", "en"):
+            result = {"answer": "Supported answer", "citations": [{"id": "1", "quote": evidence[0]["text"], "clause": "7."}]}
+            client = MagicMock()
+            client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps(result))
+            with patch("openai.OpenAI") as constructor:
+                constructor.return_value.__enter__.return_value = client
+                actual, sources = answer("Baseline requirements?", evidence, language)
+            self.assertEqual(actual, result)
+            self.assertEqual(sources[0]["source"], "Policy.docx")
+            client.responses.create.assert_called_once()
+            self.assertIn("English." if language == "en" else "Russian.", client.responses.create.call_args.kwargs["instructions"])
+            self.assertFalse(self.directory.exists())
+
+    def test_no_answer_and_unverified_citations(self):
+        evidence = [{"kind": "regulation", "source": "Policy.docx", "text": "7. Baseline"}]
+        client = MagicMock()
+        with patch("openai.OpenAI") as constructor:
+            constructor.return_value.__enter__.return_value = client
+            client.responses.create.return_value = SimpleNamespace(status="completed", output_text=json.dumps({"answer": "No evidence", "citations": []}))
+            self.assertEqual(answer("unrelated", evidence)[0]["citations"], [])
+            for citation in ({"id": "2", "quote": "Baseline", "clause": None},
+                             {"id": "1", "quote": "invented", "clause": None},
+                             {"id": "1", "quote": "Baseline", "clause": "9"}):
+                client.responses.create.return_value.output_text = json.dumps({"answer": "x", "citations": [citation]})
+                with self.assertRaises(ValueError):
+                    answer("q", evidence)
+            client.responses.create.return_value.status = "incomplete"
+            with self.assertRaises(ValueError):
+                answer("q", evidence)
+
+    def test_limits_missing_index_and_existing_search_reuse(self):
+        entries = bounded_evidence([{"kind": "regulation", "source": "s", "text": "x" * 5000}] * 30)
+        self.assertLessEqual(len(json.dumps(entries, ensure_ascii=False)), MAX_CONTEXT)
+        with patch("src.rag.index.VectorIndex") as index:
+            with self.assertRaises(ValueError):
+                retrieve_regulations(self.root, "q")
+            index.assert_not_called()
+            path = self.root / "data/chroma_db"
+            path.mkdir(parents=True)
+            (path / "active.json").write_text("{}")
+            with patch("src.rag.search.search", return_value=[{"source": "Policy.docx", "text": "Evidence"}]) as search:
+                self.assertEqual(retrieve_regulations(self.root, "q")[0]["source"], "Policy.docx")
+                self.assertEqual(search.call_args.kwargs["top_k"], 3)
+
+    def test_permission_and_session_limits_rechecked(self):
+        state = {}
+        with patch.object(ui.st, "session_state", state), patch("ui_access.current_role", return_value="read_only"):
+            with self.assertRaises(PermissionError):
+                ui._reserve()
+        self.assertEqual(state, {})
+        with patch.object(ui.st, "session_state", state), patch("ui_access.current_role", return_value="full"):
+            for _ in range(10):
+                ui._reserve()
+            with self.assertRaises(ValueError):
+                ui._reserve()
+
+    def test_apptest_both_languages_readonly_no_paid_calls_and_empty_archive(self):
+        with patch("ui_access.current_role", return_value="read_only"), patch.object(ui, "answer") as model, patch.object(ui, "retrieve_regulations") as rag:
+            app = AppTest.from_string(
+                "from pathlib import Path\nimport streamlit as st\n"
+                "st.selectbox('Language', ['RU', 'EN'], key='ui_language')\n"
+                f"import ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))"
+            ).run()
+            for language in ("RU", "EN", "RU"):
+                app.selectbox(key="ui_language").set_value(language).run()
+                self.assertFalse(app.exception)
+                self.assertTrue(app.button(key="intelligence_answer").disabled)
+                app.button(key="intelligence_local_search").click().run()
+                self.assertFalse(app.exception)
+            model.assert_not_called()
+            rag.assert_not_called()
+
+    def test_apptest_full_consultation_and_portfolio(self):
+        self.saved(date(2026, 1, 1))
+        response = ({"answer": "Historical assessments only", "citations": []}, [])
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "answer", return_value=response) as model, patch.object(ui, "retrieve_regulations", return_value=[]):
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            self.assertFalse(app.exception, app.exception)
+            app.text_area(key="intelligence_question").set_value("исполнение").run()
+            app.button(key="intelligence_answer").click().run()
+            self.assertFalse(app.exception, app.exception)
+            model.assert_called_once()
+            app.button(key="intelligence_summary").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(model.call_count, 2)
+
+    def test_all_new_ui_labels_are_translated(self):
+        from ui_localization import EN
+        tree = ast.parse(Path(ui.__file__).read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "tr":
+                if node.args and isinstance(node.args[0], ast.Constant):
+                    self.assertIn(node.args[0].value, EN)
+
+    def test_readonly_forged_submit_does_not_call_retrieval_or_model(self):
+        st = MagicMock()
+        st.session_state = {}
+        st.selectbox.return_value = "both"
+        st.text_area.return_value = "Question"
+        st.button.side_effect = lambda label, **kwargs: kwargs.get("key") == "intelligence_answer"
+        with patch.object(ui, "st", st), patch("ui_access.current_role", return_value="read_only"), patch.object(ui, "answer") as model, patch.object(ui, "retrieve_regulations") as retrieval:
+            ui._knowledge(self.root, [])
+            retrieval.assert_not_called()
+            model.assert_not_called()
+            st.error.assert_called_once()

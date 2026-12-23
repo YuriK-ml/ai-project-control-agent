@@ -52,7 +52,7 @@ class AgentLocalizationTest(unittest.TestCase):
         app.checkbox(key="agent_job_enabled_" + second).set_value(True)
         app.selectbox(key="ui_language").set_value("EN").run(timeout=20)
         self.assertFalse(app.exception, app.exception)
-        self.assertEqual(app.radio[0].options, ["Agent", "Additional"])
+        self.assertEqual(app.radio[0].options, ["Agent", "Additional", "Project Intelligence"])
         self.assertEqual(app.selectbox(key="agent_job_select").value, second)
         self.assertIn("Первое задание · Every 3 hours · Disabled", app.selectbox(key="agent_job_select").options)
         self.assertEqual(app.text_area(key="agent_job_request_" + second).value, "Несохранённый текст")
@@ -114,11 +114,11 @@ class AgentLocalizationTest(unittest.TestCase):
         self.api.assert_not_called()
 
     def test_radio_selection_is_resent_in_both_sections_on_language_roundtrip(self):
-        for section in ("Агент", "Дополнительно"):
+        for section in ("Агент", "Дополнительно", "Project Intelligence"):
             with self.subTest(section=section):
                 app = self.app()
                 app.radio(key="main_section").set_value(section).run(timeout=20)
-                expected_index = ("Агент", "Дополнительно").index(section)
+                expected_index = ("Агент", "Дополнительно", "Project Intelligence").index(section)
                 for lang in ("EN", "RU"):
                     app.selectbox(key="ui_language").set_value(lang).run(timeout=20)
                     radio = app.radio(key="main_section")
@@ -128,7 +128,7 @@ class AgentLocalizationTest(unittest.TestCase):
                     # server update carrying the selected label after relabeling.
                     self.assertTrue(radio.proto.set_value)
                     self.assertEqual(radio.proto.raw_value, radio.options[expected_index])
-                    self.assertEqual(radio.options, ["Agent", "Additional"] if lang == "EN" else ["Агент", "Дополнительно"])
+                    self.assertEqual(radio.options, ["Agent", "Additional", "Project Intelligence"] if lang == "EN" else ["Агент", "Дополнительно", "Project Intelligence"])
                     self.assertFalse(app.exception, app.exception)
         self.api.assert_not_called()
         self.generate.assert_not_called()

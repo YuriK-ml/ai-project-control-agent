@@ -1,0 +1,147 @@
+"""Project Intelligence presentation; existing agent workflows remain independent."""
+
+from datetime import date
+
+import streamlit as st
+
+import ui_access as access
+from ui_localization import language, tr
+from src.intelligence.archive import archive_rows, search_archive, select_rows, summarize
+from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_evidence,
+                                        retrieve_regulations)
+
+
+def _reserve():
+    # Recheck on submission, not merely through disabled widget state.
+    access.require_modify()
+    used = st.session_state.get("intelligence_requests", 0)
+    if used >= MAX_SESSION_REQUESTS:
+        raise ValueError("Consultation session limit reached")
+    st.session_state["intelligence_requests"] = used + 1
+
+
+def _show_answer(result, evidence):
+    st.markdown(result["answer"])
+    by_id = {e["id"]: e for e in evidence}
+    for citation in result["citations"]:
+        source = by_id[citation["id"]]
+        st.caption(tr("Нормативные документы") if source["kind"] == "regulation" else tr("Архив отчётов"))
+        st.text(source["source"] + (" · " + citation["clause"] if citation["clause"] else ""))
+        if source["kind"] == "archive":
+            st.caption(f'{source["analysis_date"]} · {source["title"]} · {source["run_id"]}')
+        st.text(citation["quote"])
+
+
+def render_intelligence(root):
+    st.header("Project Intelligence")
+    st.caption(tr("Исторические AI-оценки не являются независимо подтверждёнными фактами. Сводка не заменяет управление портфелем."))
+    try:
+        rows, errors = archive_rows(root / "data/analysis_runs")
+    except (OSError, ValueError):
+        st.error(tr("Архив недоступен."))
+        rows, errors = [], 0
+    if errors:
+        st.warning(tr("Повреждённых записей пропущено: {count}", count=errors))
+    knowledge, portfolio = st.tabs([tr("Ассистент знаний"), tr("Портфельная аналитика")])
+    with knowledge:
+        _knowledge(root, rows)
+    with portfolio:
+        _portfolio(rows)
+
+
+def _knowledge(root, rows):
+    scope_labels = {"both": tr("Оба источника"), "regulations": tr("Нормативные документы"),
+                    "archive": tr("Архив отчётов")}
+    scope = st.selectbox(tr("Область поиска"), ("both", "regulations", "archive"),
+                         format_func=scope_labels.__getitem__, key="intelligence_scope")
+    st.caption(tr("Локальный поиск бесплатен. Ответ: один LLM-вызов; до 10 запросов за сеанс, до 3 нормативных фрагментов и 5 архивных совпадений."))
+    for message in st.session_state.get("intelligence_chat", []):
+        with st.chat_message("user"):
+            st.text(message["question"])
+        with st.chat_message("assistant"):
+            _show_answer(message["result"], message["evidence"])
+    question = st.text_area(tr("Вопрос"), max_chars=2000, key="intelligence_question")
+    if st.button(tr("Найти в архиве"), key="intelligence_local_search"):
+        matches = search_archive(rows, question)
+        if not matches:
+            st.info(tr("Подтверждающие сведения не найдены."))
+        for match in matches:
+            st.text(f'{match["source"]} · {match["analysis_date"]} · {match["title"]} · {match["run_id"]}')
+            st.text(match["text"])
+    if st.button(tr("Получить ответ с источниками"), key="intelligence_answer", disabled=not access.can_modify() or not question.strip()):
+        try:
+            _reserve()
+            evidence = []
+            if scope != "archive":
+                evidence.extend(retrieve_regulations(root, question))
+            if scope != "regulations":
+                evidence.extend(search_archive(rows, question))
+            if not evidence:
+                st.info(tr("Подтверждающие сведения не найдены."))
+                return
+            result, evidence = answer(question, evidence, language().lower())
+            history = st.session_state.get("intelligence_chat", [])
+            st.session_state["intelligence_chat"] = (history + [{"question": question, "result": result, "evidence": evidence}])[-10:]
+            with st.chat_message("user"):
+                st.text(question)
+            with st.chat_message("assistant"):
+                _show_answer(result, evidence)
+        except Exception:
+            # No API messages, response text, private paths or credentials in UI.
+            st.error(tr("Консультация недоступна: проверьте доступ, лимит сеанса, источники и подключение к API."))
+
+
+def _portfolio(rows):
+    if not rows:
+        st.info(tr("Успешных архивных анализов пока нет."))
+        return
+    names = {r["project_key"]: r["name"] for r in rows}
+    # Identical names remain distinct choices; UID is not used as the display name.
+    options = list(names)
+    labels = {key: names[key] + (f" ({key[0]}, {options.index(key) + 1})"
+                                if list(names.values()).count(names[key]) > 1 else "") for key in options}
+    selected = st.multiselect(tr("Проекты для сводки"), options, default=options,
+                             format_func=labels.__getitem__, key="intelligence_projects")
+    start = st.date_input(tr("С даты анализа"), min(date.fromisoformat(r["analysis_date"]) for r in rows), key="intelligence_start")
+    end = st.date_input(tr("По дату анализа"), date.today(), key="intelligence_end")
+    if start > end:
+        st.warning(tr("Начало периода должно быть не позже окончания."))
+        return
+    chosen = select_rows(rows, selected, start, end)
+    summary = summarize(chosen)
+    st.write(tr("Проектов: {projects}; запусков: {runs}; упоминаний проблем: {issues}; различных точных формулировок: {distinct}.",
+                projects=summary["projects"], runs=summary["runs"], issues=summary["issue_occurrences"], distinct=summary["distinct_formulations"]))
+    st.caption(tr("Повторы — одинаковые формулировки и ссылки в разных отчётах, не уникальные непрерывные инциденты. Изменение числа AI-замечаний не доказывает изменение состояния проектов."))
+    st.write({tr({"high": "Высокий", "medium": "Средний", "low": "Низкий"}[key]): value
+              for key, value in summary["priorities"].items()})
+    if summary["issues"]:
+        st.dataframe([{tr("Проект"): e["project"], tr("Дата анализа"): e["analysis_date"],
+                       tr("Проблема"): e["title"], tr("Рекомендация"): e["action"],
+                       tr("Отчёт"): e["run_id"]} for e in summary["issues"]], hide_index=True, width="stretch")
+    st.subheader(tr("Повторяющиеся формулировки"))
+    for entries in summary["repeated"]:
+        st.text(entries[0]["project"] + " · " + entries[0]["title"])
+        for entry in entries:
+            st.caption(entry["analysis_date"] + " · " + entry["run_id"])
+    st.info(tr("Архивных AI-оценок недостаточно для вывода о фактической динамике сроков, прогресса или устранении рисков."))
+    st.caption(tr("Сводное заключение использует ограниченную выборку; полный состав показан в таблице. До 10 платных запросов за сеанс совместно с ассистентом."))
+    if st.button(tr("Сформировать сводное заключение"), key="intelligence_summary", disabled=not access.can_modify() or not chosen):
+        try:
+            _reserve()
+            evidence = []
+            for row in chosen:
+                evidence.append({"kind": "archive", "source": row["name"], "run_id": row["run_id"],
+                                 "analysis_date": row["analysis_date"], "title": tr("Оценка проекта"),
+                                 "text": row["assessment"] + "\n" + "\n".join(
+                                     i["title"] + ": " + i["recommended_action"] for i in row["issues"])})
+            evidence = bounded_evidence(evidence)
+            st.session_state["intelligence_portfolio_answer"] = {
+                "selection": [(r["run_id"], r["project_key"]) for r in chosen],
+                "response": answer("Summarize the selected historical project assessments, priorities and actions. "
+                                   "State the evidence coverage and limitations; do not infer factual trends.", evidence, language().lower())}
+        except Exception:
+            st.error(tr("Консультация недоступна: проверьте доступ, лимит сеанса, источники и подключение к API."))
+    saved = st.session_state.get("intelligence_portfolio_answer")
+    if saved and saved["selection"] == [(r["run_id"], r["project_key"]) for r in chosen]:
+        st.caption(tr("Источников в контексте заключения: {count}", count=len(saved["response"][1])))
+        _show_answer(*saved["response"])
