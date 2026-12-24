@@ -421,6 +421,67 @@ class IntelligenceTest(unittest.TestCase):
             self.assertNotIn("intelligence_requests", app.session_state)
             model.assert_not_called()
 
+    def test_checkboxes_outside_details_and_report_uuid_only_in_tooltip(self):
+        run_id = "00000000-0000-4000-8000-000000000001"
+        rows = [dict(project_key=("planr", "v1"), name="Project", run_id=run_id,
+                     analysis_date="2026-01-02", issues=[{**issue(), "title": "matched issue"}])]
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "archive_rows", return_value=(rows, 0)), patch.object(ui, "retrieve_regulations", return_value=[{"kind": "regulation", "source": "Policy", "text": "Original"}]):
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            self.assertFalse(app.tabs[0].info)
+            app.text_area(key="intelligence_question").set_value("matched").run()
+            app.button(key="intelligence_local_search").click().run()
+            self.assertEqual(len(app.checkbox), 2)
+            self.assertTrue(all(not expander.checkbox for expander in app.expander))
+            captions = [caption.value for caption in app.caption]
+            self.assertIn("Анализ от 02.01.2026", captions)
+            self.assertFalse(any(run_id in caption for caption in captions))
+            caption = next(c for c in app.caption if c.value == "Анализ от 02.01.2026")
+            self.assertIn(run_id, caption.proto.help)
+            app.checkbox(key="intelligence_material_1").check().run()
+            self.assertFalse(app.exception)
+            self.assertTrue(app.checkbox(key="intelligence_material_1").value)
+
+    def test_source_expandables_follow_real_citation_ids(self):
+        evidence = [{"id": "1", "kind": "regulation", "source": "Policy", "text": "Original policy"},
+                    {"id": "2", "kind": "archive", "source": "Project", "title": "Issue",
+                     "analysis_date": "2026-01-02", "run_id": "synthetic-run", "text": "Original issue"}]
+        result = {"answer": "Assessment [2], policy [1]", "citations": [{"id": "2"}, {"id": "1"}]}
+        app = AppTest.from_string(f"import ui_intelligence as ui\nui._show_answer({result!r}, {evidence!r})").run()
+        self.assertFalse(app.exception, app.exception)
+        self.assertEqual(app.markdown[0].value, result["answer"])
+        self.assertEqual([e.label for e in app.expander], ["[2] Project · Issue · 02.01.2026", "[1] Policy"])
+        self.assertTrue(all(not e.proto.expanded for e in app.expander))
+        self.assertEqual(app.expander[0].text[0].value, "Original issue")
+        self.assertEqual(app.expander[1].text[0].value, "Original policy")
+
+    def test_recent_questions_hide_old_answer_and_history_is_manual(self):
+        rule = {"kind": "regulation", "source": "Policy", "text": "Original policy"}
+        def fake_answer(question, evidence, language, *, before_llm):
+            before_llm()
+            return {"answer": "Saved answer [1]", "citations": [{"id": "1"}]}, [{**rule, "id": "1"}]
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", return_value=[rule]) as rag, patch.object(ui, "answer", side_effect=fake_answer) as model:
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            app.text_area(key="intelligence_question").set_value("First question").run()
+            app.button(key="intelligence_local_search").click().run()
+            app.checkbox(key="intelligence_material_0").check().run()
+            app.button(key="intelligence_answer").click().run()
+            self.assertFalse(app.exception)
+            self.assertIn("answered_at", app.session_state["intelligence_chat"][0])
+            self.assertFalse([e for e in app.expander if e.label == "История консультаций"])
+            app.button(key="intelligence_recent_0").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertNotIn("intelligence_active_answer", app.session_state)
+            history = next(e for e in app.expander if e.label == "История консультаций")
+            self.assertFalse(history.proto.expanded)
+            self.assertEqual(history.markdown[0].value, "Saved answer [1]")
+            self.assertIn("First question", [text.value for text in history.text])
+            self.assertTrue(any("МСК" in caption.value for caption in history.caption))
+            model.assert_called_once()
+            rag.assert_called_once()
+            app.checkbox(key="intelligence_material_0").uncheck().run()
+            self.assertNotIn("intelligence_active_answer", app.session_state)
+            self.assertEqual(len(app.session_state["intelligence_chat"]), 1)
+
 
 class IntelligenceNavigationTest(unittest.TestCase):
     def setUp(self):

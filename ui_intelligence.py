@@ -1,12 +1,12 @@
 """Project Intelligence presentation; existing agent workflows remain independent."""
 
-from datetime import date
+from datetime import date, datetime, timezone
 import logging
 
 import streamlit as st
 
 import ui_access as access
-from ui_localization import language, tr
+from ui_localization import language, tr, display_time
 from src.intelligence.archive import (archive_rows, search_archive, select_rows, summarize,
                                       archive_page, group_archive_matches)
 from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_evidence,
@@ -60,11 +60,12 @@ def _invalidate_sources():
     for key in list(st.session_state):
         if key.startswith("intelligence_material_") or key in (
                 "intelligence_search_results", "intelligence_selected_materials",
-                "intelligence_archive_page", "intelligence_saved_page"):
+                "intelligence_archive_page", "intelligence_saved_page", "intelligence_active_answer"):
             del st.session_state[key]
 
 
 def _select_material(position, key):
+    st.session_state.pop("intelligence_active_answer", None)
     selected = set(st.session_state.get("intelligence_selected_materials", set()))
     if st.session_state[key]:
         selected.add(position)
@@ -76,7 +77,15 @@ def _select_material(position, key):
 def _material_checkbox(position):
     key = "intelligence_material_" + position
     st.session_state.setdefault(key, position in st.session_state.get("intelligence_selected_materials", set()))
-    st.checkbox(tr("Включить в AI-контекст"), key=key, on_change=_select_material, args=(position, key))
+    st.checkbox(tr("Включить в AI-контекст"), key=key, on_change=_select_material, args=(position, key),
+                label_visibility="collapsed", help=tr("Включить в AI-контекст"))
+
+
+def _analysis_date(value):
+    try:
+        return date.fromisoformat(value).strftime("%d.%m.%Y")
+    except (ValueError, TypeError):
+        return tr("Не указано")
 
 
 def _remember_sort():
@@ -102,9 +111,12 @@ def _show_matches(evidence):
     for position, match in indexed:
         if match["kind"] != "regulation":
             continue
-        with st.expander(match["source"], expanded=False):
+        selection, details = st.columns([1, 12], vertical_alignment="center")
+        with selection:
             _material_checkbox(position)
-            st.text(match["text"])
+        with details:
+            with st.expander(match["source"], expanded=False):
+                st.text(match["text"])
     archived = [(position, match) for position, match in indexed if match["kind"] == "archive"]
     if not archived:
         return
@@ -122,19 +134,23 @@ def _show_matches(evidence):
         first = next(iter(runs.values()))[0][1]
         st.subheader(first["source"])
         for (day, run_id), matches in runs.items():
-            st.caption(f'{day} · {run_id}')
+            st.caption(tr("Анализ от {date}", date=_analysis_date(day)),
+                       help=tr("ID отчёта: {id}", id=run_id))
             st.button(tr("Открыть сохранённый отчёт"), key=f"intelligence_report_{run_id}_{project_index}",
                       on_click=_open_saved_report, args=(run_id,))
             for position, match in matches:
-                with st.expander(match["title"], expanded=False):
+                selection, details = st.columns([1, 12], vertical_alignment="center")
+                with selection:
                     _material_checkbox(position)
-                    st.caption(tr("Факты"))
-                    for fact in match["facts"]:
-                        st.text(fact)
-                    st.caption(tr("Управленческая оценка"))
-                    st.text(match["management_assessment"])
-                    st.caption(tr("Рекомендация"))
-                    st.text(match["recommended_action"])
+                with details:
+                    with st.expander(match["title"], expanded=False):
+                        st.caption(tr("Факты"))
+                        for fact in match["facts"]:
+                            st.text(fact)
+                        st.caption(tr("Управленческая оценка"))
+                        st.text(match["management_assessment"])
+                        st.caption(tr("Рекомендация"))
+                        st.text(match["recommended_action"])
 
 
 def _check_access():
@@ -177,6 +193,7 @@ def _remember_question():
 
 
 def _restore_question(question):
+    st.session_state.pop("intelligence_active_answer", None)
     if question != st.session_state.get("intelligence_saved_question", ""):
         _invalidate_sources()
     st.session_state["intelligence_saved_question"] = question
@@ -201,13 +218,30 @@ def _counter():
 def _show_answer(result, evidence):
     st.markdown(result["answer"])
     by_id = {e["id"]: e for e in evidence}
+    st.caption(tr("Использованные источники"))
+    seen = set()
     for citation in result["citations"]:
+        if citation["id"] in seen:
+            continue
+        seen.add(citation["id"])
         source = by_id[citation["id"]]
-        st.caption(tr("Нормативные документы") if source["kind"] == "regulation" else tr("Архив отчётов"))
-        st.text(source["source"] + (" · " + citation["clause"] if citation["clause"] else ""))
+        label = f'[{citation["id"]}] {source["source"]}'
         if source["kind"] == "archive":
-            st.caption(f'{source["analysis_date"]} · {source["title"]} · {source["run_id"]}')
-        st.text(source["text"])
+            label += f' · {source["title"]} · {_analysis_date(source["analysis_date"])}'
+        with st.expander(label, expanded=False):
+            if source["kind"] == "archive":
+                st.caption(tr("ID отчёта: {id}", id=source["run_id"]))
+            st.text(source["text"])
+
+
+def _show_consultation_history(active):
+    previous = [m for m in st.session_state.get("intelligence_chat", []) if m is not active]
+    if previous:
+        with st.expander(tr("История консультаций"), expanded=False):
+            for message in reversed(previous):
+                st.caption(display_time(message.get("answered_at")))
+                st.text(message["question"])
+                _show_answer(message["result"], message["evidence"])
 
 
 def render_intelligence(root):
@@ -224,7 +258,7 @@ def render_intelligence(root):
         st.warning(tr("Повреждённых записей пропущено: {count}", count=errors))
     knowledge, portfolio = st.tabs([tr("Поиск и AI-консультации"), tr("Портфельная аналитика")])
     with knowledge:
-        st.info(tr("Раздел в разработке. Доступны поиск по источникам и экспериментальные AI-консультации"))
+        st.caption(tr("В разработке"))
         _knowledge(root, rows)
     with portfolio:
         st.info(tr("Будущий функционал. Портфельная аналитика находится в разработке"))
@@ -240,11 +274,6 @@ def _knowledge(root, rows):
     scope = st.selectbox(tr("Источники информации"), ("both", "regulations", "archive"),
                          format_func=scope_labels.__getitem__, key="intelligence_scope", on_change=_remember_scope)
     st.caption(tr("Ответы формируются на основе корпоративных документов и сохранённых отчётов с указанием источников"))
-    for message in st.session_state.get("intelligence_chat", []):
-        with st.chat_message("user"):
-            st.text(message["question"])
-        with st.chat_message("assistant"):
-            _show_answer(message["result"], message["evidence"])
     recent = st.session_state.get("intelligence_recent_questions", [])
     if recent:
         st.caption(tr("Недавние вопросы"))
@@ -296,16 +325,24 @@ def _knowledge(root, rows):
                 stage = "llm"
                 result, evidence = answer(question, chosen, language().lower(), before_llm=_reserve)
             history = st.session_state.get("intelligence_chat", [])
-            st.session_state["intelligence_chat"] = (history + [{"question": question, "result": result, "evidence": evidence}])[-10:]
-            with st.chat_message("user"):
-                st.text(question)
-            with st.chat_message("assistant"):
-                _show_answer(result, evidence)
+            message = {"question": question, "result": result, "evidence": evidence,
+                       "answered_at": datetime.now(timezone.utc).isoformat(),
+                       "context_key": cached["key"], "selected": set(selected)}
+            st.session_state["intelligence_chat"] = (history + [message])[-10:]
+            st.session_state["intelligence_active_answer"] = message
         except Exception as error:
             if isinstance(error, ConsultationError) and error.reason_code == "context_limit":
                 st.warning(tr("Выбранные материалы превышают лимит AI-контекста: не более 10 материалов, 2400 символов в каждом и 24 000 символов вместе с метаданными. Снимите часть отметок; длинный материал потребуется исключить."))
             else:
                 _diagnose(error, stage)
+    active = st.session_state.get("intelligence_active_answer")
+    if not (active and current and active.get("context_key") == cached["key"]
+            and active.get("selected") == st.session_state.get("intelligence_selected_materials", set())):
+        active = None
+    if active:
+        st.caption(display_time(active.get("answered_at")))
+        _show_answer(active["result"], active["evidence"])
+    _show_consultation_history(active)
 
 
 def _portfolio(rows):

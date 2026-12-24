@@ -5,6 +5,9 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "В разработке": "Under development", "Анализ от {date}": "Analysis dated {date}",
+    "ID отчёта: {id}": "Report ID: {id}", "Использованные источники": "Sources used",
+    "История консультаций": "Consultation history",
     "Поиск и AI-консультации": "Search and AI consultations",
     "Раздел в разработке. Доступны поиск по источникам и экспериментальные AI-консультации":
         "Section under development. Source search and experimental AI consultations are available",
