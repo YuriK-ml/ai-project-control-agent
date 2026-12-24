@@ -4,7 +4,6 @@ __pycache__/
 /.env
 /data/fixtures/planr/
 /S.7z
-/data/documents/
 /data/chroma_db/
 /data/agent_runs/
 /data/analysis_runs/
