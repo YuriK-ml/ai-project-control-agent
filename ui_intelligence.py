@@ -11,6 +11,7 @@ from src.intelligence.archive import (archive_rows, search_archive, select_rows,
                                       archive_page, group_archive_matches)
 from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_evidence,
                                         retrieve_regulations, ConsultationError, selected_evidence)
+from src.intelligence.history import load_history, remember_search, remember_consultation
 
 
 logger = logging.getLogger(__name__)
@@ -238,6 +239,66 @@ def _remember_recent(question):
         st.session_state["intelligence_recent_questions"] = [question] + [q for q in previous if q != question][:19]
 
 
+def _bind_history(root):
+    user = access.authenticated_user()
+    owner = st.session_state.get("intelligence_history_owner")
+    if owner is not None and owner != user:
+        _invalidate_sources()
+        for key in ("intelligence_chat", "intelligence_recent_questions", "intelligence_history_data",
+                    "intelligence_opened_consultation"):
+            st.session_state.pop(key, None)
+        for key in ("intelligence_question", "intelligence_saved_question", "intelligence_ai_question",
+                    "intelligence_saved_ai_question"):
+            st.session_state[key] = ""
+    st.session_state["intelligence_history_owner"] = user
+    if user:
+        data, errors = load_history(root / "data/intelligence_history", user)
+        st.session_state["intelligence_history_data"] = data
+        if errors:
+            st.warning(tr("Некоторые записи истории повреждены. Доступные записи показаны; исходный файл не перезаписывается."))
+
+
+def _record_search(root, query, scope, top_k):
+    user = access.authenticated_user()
+    if user:
+        remember_search(root / "data/intelligence_history", user, query, scope, top_k)
+        st.session_state["intelligence_history_data"] = load_history(root / "data/intelligence_history", user)[0]
+    else:
+        # Standalone presentation/testing has no server-confirmed user: session only.
+        data = st.session_state.setdefault("intelligence_history_data", {"searches": [], "consultations": []})
+        record = {"query": query, "scope": scope, "top_k": top_k, "used_at": datetime.now(timezone.utc).isoformat()}
+        data["searches"] = [record, *[r for r in data["searches"] if (r["query"], r["scope"], r["top_k"]) != (query, scope, top_k)]][:30]
+
+
+def _record_consultation(root, message):
+    user = access.authenticated_user()
+    if user:
+        saved = remember_consultation(root / "data/intelligence_history", user, message)
+        st.session_state["intelligence_history_data"] = load_history(root / "data/intelligence_history", user)[0]
+    else:
+        saved = {k: message[k] for k in ("answered_at", "search_query", "question", "result", "evidence")}
+        saved["id"] = message["answered_at"]
+        data = st.session_state.setdefault("intelligence_history_data", {"searches": [], "consultations": []})
+        data["consultations"] = [saved, *data["consultations"]][:30]
+    return saved
+
+
+def _open_search(record):
+    changed = (st.session_state.get("intelligence_saved_question", ""),
+               st.session_state.get("intelligence_saved_scope", "both"),
+               st.session_state.get("intelligence_saved_top_k", 5)) != (record["query"], record["scope"], record["top_k"])
+    if changed:
+        _invalidate_sources()
+    st.session_state.pop("intelligence_active_answer", None)
+    st.session_state["intelligence_saved_question"] = st.session_state["intelligence_question"] = record["query"]
+    st.session_state["intelligence_saved_scope"] = st.session_state["intelligence_scope"] = record["scope"]
+    st.session_state["intelligence_saved_top_k"] = st.session_state["intelligence_top_k"] = record["top_k"]
+
+
+def _open_consultation(record):
+    st.session_state["intelligence_opened_consultation"] = record
+
+
 def _counter():
     st.caption(tr("AI-консультации: использовано {used} из 10", used=st.session_state.get("intelligence_requests", 0)))
 
@@ -264,17 +325,28 @@ def _show_answer(result, evidence):
 
 
 def _show_consultation_history(active):
-    previous = [m for m in st.session_state.get("intelligence_chat", []) if m is not active]
-    if previous:
-        with st.expander(tr("История консультаций"), expanded=False):
-            for message in reversed(previous):
-                st.caption(display_time(message.get("answered_at")))
-                st.text(message["question"])
-                _show_answer(message["result"], message["evidence"])
+    data = st.session_state.get("intelligence_history_data", {"searches": [], "consultations": []})
+    with st.expander(tr("История"), expanded=False):
+        st.caption(tr("История доступна только текущему Basic Auth-логину. При общих реквизитах она общая для использующих их людей."))
+        st.subheader(tr("Поисковые запросы"))
+        for index, record in enumerate(data["searches"]):
+            st.caption(display_time(record["used_at"]) + " · " + record["query"][:80])
+            st.button(tr("Открыть"), key=f"intelligence_recent_{index}", help=record["query"], on_click=_open_search, args=(record,))
+        st.subheader(tr("AI-консультации"))
+        for record in data["consultations"]:
+            st.caption(display_time(record["answered_at"]) + " · " + record["question"][:80])
+            st.button(tr("Открыть"), key="intelligence_consultation_" + record["id"], on_click=_open_consultation, args=(record,))
+        opened = st.session_state.get("intelligence_opened_consultation")
+        if opened:
+            st.caption(tr("Сохранённая консультация") + " · " + display_time(opened["answered_at"]))
+            st.text(opened["question"])
+            st.caption(tr("Поисковый запрос") + ": " + opened["search_query"])
+            _show_answer(opened["result"], opened["evidence"])
 
 
 def render_intelligence(root):
     st.header(tr("Project Intelligence"))
+    _bind_history(root)
     # Render before the tabs so both paid actions share this visible counter.
     counter = st.empty()
     st.caption(tr("Лимит текущего сеанса, независим от запусков Project Agent"))
@@ -303,13 +375,6 @@ def _knowledge(root, rows):
     scope = st.selectbox(tr("Источники информации"), ("both", "regulations", "archive"),
                          format_func=scope_labels.__getitem__, key="intelligence_scope", on_change=_remember_scope)
     st.caption(tr("Ответы формируются на основе корпоративных документов и сохранённых отчётов с указанием источников"))
-    recent = st.session_state.get("intelligence_recent_questions", [])
-    if recent:
-        st.caption(tr("Недавние вопросы"))
-        for index, previous in enumerate(recent):
-            label = previous[:77] + "…" if len(previous) > 80 else previous
-            st.button(label, key=f"intelligence_recent_{index}", help=previous,
-                      on_click=_restore_question, args=(previous,), type="tertiary")
     st.session_state.setdefault("intelligence_question", st.session_state.get("intelligence_saved_question", ""))
     question = st.text_area(tr("Поисковый запрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
     top_k = st.session_state.get("intelligence_saved_top_k", 5)
@@ -325,6 +390,10 @@ def _knowledge(root, rows):
         try:
             with st.spinner(tr("Ищу информацию…")):
                 _find_sources(root, rows, question, scope, top_k)
+            try:
+                _record_search(root, question, scope, top_k)
+            except (OSError, ValueError, RuntimeError):
+                st.warning(tr("Поиск выполнен, но историю сохранить не удалось. Проверьте доступность хранилища."))
             if not st.session_state.get("intelligence_saved_ai_question", "").strip():
                 st.session_state["intelligence_saved_ai_question"] = question
                 st.session_state["intelligence_ai_question"] = question
@@ -364,6 +433,10 @@ def _knowledge(root, rows):
                        "context_key": cached["key"], "selected": set(selected)}
             st.session_state["intelligence_chat"] = (history + [message])[-10:]
             st.session_state["intelligence_active_answer"] = message
+            try:
+                _record_consultation(root, message)
+            except (OSError, ValueError, RuntimeError):
+                st.warning(tr("Ответ получен, но историю сохранить не удалось. Скопируйте ответ и проверьте хранилище."))
         except Exception as error:
             if isinstance(error, ConsultationError) and error.reason_code == "context_limit":
                 st.warning(tr("Выбранные материалы превышают лимит AI-контекста: не более 10 материалов, 2400 символов в каждом и 24 000 символов вместе с метаданными. Снимите часть отметок; длинный материал потребуется исключить."))

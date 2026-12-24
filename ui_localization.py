@@ -5,6 +5,16 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Руководство пользователя": "User Guide", "История": "History", "Поисковые запросы": "Search queries",
+    "AI-консультации": "AI consultations", "Открыть": "Open", "Сохранённая консультация": "Saved consultation",
+    "История доступна только текущему Basic Auth-логину. При общих реквизитах она общая для использующих их людей.":
+        "History belongs to the current Basic Auth login. People sharing credentials share this history.",
+    "Некоторые записи истории повреждены. Доступные записи показаны; исходный файл не перезаписывается.":
+        "Some history records are damaged. Valid records are shown; the original file is not overwritten.",
+    "Поиск выполнен, но историю сохранить не удалось. Проверьте доступность хранилища.":
+        "Search completed, but history could not be saved. Check storage availability.",
+    "Ответ получен, но историю сохранить не удалось. Скопируйте ответ и проверьте хранилище.":
+        "The answer is ready, but history could not be saved. Copy the answer and check storage.",
     "Project Intelligence": "Project Intelligence", "Поисковый запрос": "Search query",
     "Вопрос к AI": "Question for AI",
     "Нормативный пункт: {clause}": "Provision: {clause}",

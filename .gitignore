@@ -10,6 +10,7 @@ __pycache__/
 /data/fixtures/planr/
 /S.7z
 /data/chroma_db/
+/data/intelligence_history/
 /data/agent_runs/
 /data/analysis_runs/
 /data/analysis_letters/

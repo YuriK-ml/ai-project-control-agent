@@ -647,13 +647,15 @@ def main() -> None:
         st.info(tr("Режим просмотра — изменение данных недоступно"))
     banner = "project_control_hero_en.png" if language() == "EN" else "project_control_hero.png"
     st.image(str(project_root / "assets" / banner), width="stretch")
-    navigation, locale = st.columns([5, 1], gap="small", vertical_alignment="center")
+    navigation, locale = st.columns([5, 3], gap="small", vertical_alignment="center")
     with navigation:
         section = st.radio(tr("Раздел"), ("Агент", "Дополнительно", "Project Intelligence"), horizontal=True,
                            label_visibility="collapsed", key="main_section",
                            format_func={key: tr(key) for key in ("Агент", "Дополнительно", "Project Intelligence")}.__getitem__)
     with locale:
         with st.container(horizontal=True, horizontal_alignment="right"):
+            guide_language = "en" if language() == "EN" else "ru"
+            st.link_button(tr("Руководство пользователя"), f"app/static/user_guide_{guide_language}.html")
             st.selectbox("RU / EN", ("RU", "EN"), key="ui_language", width=100,
                          label_visibility="collapsed", on_change=update_new_report_language)
     if section == "Агент":
