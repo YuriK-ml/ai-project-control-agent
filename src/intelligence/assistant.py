@@ -33,7 +33,8 @@ def retrieve_regulations(root, query, top_k=5):
         raise ValueError("Invalid retrieval count")
     if not (directory / "active.json").is_file():
         raise ValueError("Knowledge base unavailable")
-    return [{"kind": "regulation", "source": f["source"], "text": f["text"]}
+    return [{"kind": "regulation", "source": f["source"], "text": f["text"],
+             **{key: f[key] for key in ("clause", "section_number", "section_title", "scope", "chunk", "part") if key in f}}
             for f in search(VectorIndex(directory), query, top_k=top_k)]
 
 

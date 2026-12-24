@@ -116,6 +116,8 @@ def _show_matches(evidence):
             _material_checkbox(position)
         with details:
             with st.expander(match["source"], expanded=False):
+                if match.get("clause"):
+                    st.caption(tr("Нормативный пункт: {clause}", clause=match["clause"]))
                 st.text(match["text"])
     archived = [(position, match) for position, match in indexed if match["kind"] == "archive"]
     if not archived:
@@ -229,6 +231,8 @@ def _show_answer(result, evidence):
         if source["kind"] == "archive":
             label += f' · {source["title"]} · {_analysis_date(source["analysis_date"])}'
         with st.expander(label, expanded=False):
+            if source.get("clause"):
+                st.caption(tr("Нормативный пункт: {clause}", clause=source["clause"]))
             if source["kind"] == "archive":
                 st.caption(tr("ID отчёта: {id}", id=source["run_id"]))
             st.text(source["text"])

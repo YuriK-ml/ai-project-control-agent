@@ -30,7 +30,8 @@ def search_regulations(query: str) -> dict:
     try:
         index = VectorIndex(Path(__file__).resolve().parents[2] / "data/chroma_db")
         fragments = [
-            {"text": item["text"], "source": item["source"]}
+            {"text": item["text"], "source": item["source"],
+             **{key: item[key] for key in ("clause", "section_number", "section_title", "scope") if key in item}}
             for item in search(index, query, top_k=3)[:3]
         ]
         if not fragments:

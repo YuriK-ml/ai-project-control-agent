@@ -2,6 +2,11 @@ __pycache__/
 *.pyc
 .venv/
 /.env
+/data/documents/*.docx
+/data/documents/*.lock
+/data/documents/.*.pending
+/data/documents/.*.previous
+/data/documents/*.tmp
 /data/fixtures/planr/
 /S.7z
 /data/chroma_db/

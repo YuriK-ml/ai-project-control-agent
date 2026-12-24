@@ -5,6 +5,9 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Нормативный пункт: {clause}": "Provision: {clause}",
+    "Индекс несовместим с RAG 2. Постройте индекс по двум TXT.": "Index incompatible with RAG 2. Build an index from the two TXT files.",
+    "Индексация не выполнена. Проверьте два TXT, зависимости и доступ к OpenAI.": "Indexing failed. Check both TXT files, dependencies and OpenAI access.",
     "В разработке": "Under development", "Анализ от {date}": "Analysis dated {date}",
     "ID отчёта: {id}": "Report ID: {id}", "Использованные источники": "Sources used",
     "История консультаций": "Consultation history",

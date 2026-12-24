@@ -4,7 +4,7 @@ from pathlib import Path
 from typing import Callable, Optional
 from uuid import uuid4
 
-from src.rag.loader import load_directory
+from src.rag.loader import load_directory, CHUNK_SCHEMA
 
 
 EMBEDDING_MODEL = "text-embedding-3-small"
@@ -55,7 +55,7 @@ class VectorIndex:
         collection = self.collection()
         count = collection.count()
         return {
-            "available": count > 0,
+            "available": count > 0 and collection.metadata.get("chunk_schema") == CHUNK_SCHEMA,
             "chunks": count,
             "documents": collection.metadata["documents"],
         }
@@ -74,12 +74,14 @@ class VectorIndex:
         try:
             chunks = load_directory(documents)
             previous = self._active_name()
+            old_manifest = json.loads((self.directory / "active.json").read_text(encoding="utf-8")) if previous else {}
             client = self._client()
             collection = client.create_collection(
                 name, embedding_function=None,
                 metadata={
                     "documents": len({chunk.source for chunk in chunks}),
                     "embedding_model": EMBEDDING_MODEL,
+                    "chunk_schema": CHUNK_SCHEMA,
                     "hnsw:space": "cosine",
                 },
             )
@@ -90,12 +92,12 @@ class VectorIndex:
                 collection.add(
                     ids=[str(start + number) for number in range(len(batch))],
                     documents=texts,
-                    metadatas=[{"source": chunk.source, "chunk": chunk.number} for chunk in batch],
+                    metadatas=[chunk.metadata() for chunk in batch],
                     embeddings=self.embed(texts),
                 )
             if collection.count() != len(chunks):
                 raise RuntimeError("Количество сохранённых фрагментов не совпадает с исходным.")
-            manifest_temp.write_text(json.dumps({"collection": name}), encoding="utf-8")
+            manifest_temp.write_text(json.dumps({"collection": name, "previous_collection": previous}), encoding="utf-8")
             manifest_temp.replace(self.directory / "active.json")
         except Exception:
             if client is not None and created:
@@ -106,9 +108,10 @@ class VectorIndex:
             handle.close()
             lock.unlink()
         # Publication succeeded. An old collection cannot affect search or statistics.
-        if previous:
+        older = old_manifest.get("previous_collection")
+        if older and older not in (previous, name):
             try:
-                client.delete_collection(previous)
+                client.delete_collection(older)
             except Exception:
                 pass
         return {

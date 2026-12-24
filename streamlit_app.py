@@ -52,7 +52,7 @@ def render_knowledge_base(project_root: Path) -> None:
                        documents=stats["documents"], chunks=stats["chunks"])
                 )
             except Exception:
-                st.error(tr("Индексация не выполнена. Проверьте DOCX, зависимости и доступ к OpenAI."))
+                st.error(tr("Индексация не выполнена. Проверьте два TXT, зависимости и доступ к OpenAI."))
         st.caption(
             tr("Индекс: {availability}. Фрагментов: {chunks}.",
                availability=tr("доступен" if stats["available"] else "отсутствует или пуст"), chunks=stats["chunks"])
@@ -67,6 +67,8 @@ def render_knowledge_base(project_root: Path) -> None:
                     st.info(tr("Фрагменты не найдены."))
                 for result in results:
                     st.caption(result["source"])
+                    if result.get("clause"):
+                        st.caption(tr("Нормативный пункт: {clause}", clause=result["clause"]))
                     st.text(result["text"])
             except ValueError as error:
                 st.info(tr(str(error)))

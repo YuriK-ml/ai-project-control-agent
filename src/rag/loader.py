@@ -1,76 +1,153 @@
+"""RAG 2: structural units from the two reviewed UTF-8 documents only."""
+import os
+import re
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from docx import Document
-from docx.table import Table
-from docx.text.paragraph import Paragraph
+DOCUMENTS = ("Кодекс.txt", "Порядок.txt")
+CHUNK_SCHEMA = "rag2-structure-v1"
+MAX_CHUNK = 2200
+NUMBERED = re.compile(r"^(\d+(?:\.\d+)*)[.)]\s+(.+)", re.S)
+NOTE = re.compile(r"^\[(?:Концевая сноска|Сноска) (\d+)\]")
 
+@contextmanager
+def documents_lock(directory):
+    """Preparation and indexing see one complete pair on Windows and Linux."""
+    with (Path(directory) / ".rag_documents.lock").open("a+b") as file:
+        if file.tell() == 0:
+            file.write(b"0")
+            file.flush()
+        file.seek(0)
+        try:
+            if os.name == "nt":
+                import msvcrt
+                msvcrt.locking(file.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                import fcntl
+                fcntl.flock(file.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError("Нормативные документы сейчас обновляются. Повторите позже.") from None
+        try:
+            yield
+        finally:
+            if os.name == "nt":
+                file.seek(0)
+                msvcrt.locking(file.fileno(), msvcrt.LK_UNLCK, 1)
+            else:
+                fcntl.flock(file.fileno(), fcntl.LOCK_UN)
 
 @dataclass(frozen=True)
 class Chunk:
     text: str
     source: str
     number: int
+    section_number: str = ""
+    section_title: str = ""
+    clause: str = ""
+    scope: str = ""
+    part: int = 1
+    kind: str = "provision"
 
+    def metadata(self):
+        return {"source": self.source, "chunk": self.number, "section_number": self.section_number,
+                "section_title": self.section_title, "clause": self.clause, "scope": self.scope,
+                "part": self.part, "kind": self.kind}
 
-def _blocks(container):
-    for block in container.iter_inner_content():
-        if isinstance(block, Paragraph):
-            if block.text.strip():
-                yield block.text.strip()
-        elif isinstance(block, Table):
-            for row in block.rows:
-                seen = set()
-                for cell in row.cells:
-                    # Merged cells may appear more than once in a row.
-                    if cell._tc not in seen:
-                        seen.add(cell._tc)
-                        yield from _blocks(cell)
-
-
-def split_text(text: str, chunk_size: int = 1000, chunk_overlap: int = 200) -> list[str]:
-    if chunk_size <= 0 or not 0 <= chunk_overlap < chunk_size:
+def split_text(text, chunk_size=MAX_CHUNK, chunk_overlap=0):
+    """Overflow only: prefer complete sentences, then words; never lose text."""
+    if chunk_size <= 0 or chunk_overlap != 0:
         raise ValueError("Некорректные параметры разбиения текста.")
-    chunks = []
-    start = 0
-    while start < len(text):
-        end = min(start + chunk_size, len(text))
-        # Prefer a paragraph or word boundary without producing tiny fragments.
-        if end < len(text):
-            boundary = text.rfind("\n", start + chunk_size // 2, end)
-            if boundary < 0:
-                boundary = text.rfind(" ", start + chunk_size // 2, end)
-            if boundary > start + chunk_overlap:
-                end = boundary
-        fragment = text[start:end]
-        if fragment.strip():
-            chunks.append(fragment)
-        if end == len(text):
-            break
-        start = end - chunk_overlap
-    return chunks
+    result = []
+    while len(text) > chunk_size:
+        candidates = [m.end() for m in re.finditer(r"[.!?](?:\s+|$)|\n", text[:chunk_size])
+                      if m.end() >= chunk_size // 2]
+        boundary = candidates[-1] if candidates else text.rfind(" ", chunk_size // 2, chunk_size)
+        if boundary <= 0:
+            boundary = chunk_size
+        result.append(text[:boundary])
+        text = text[boundary:]
+    if text:
+        result.append(text)
+    return result
 
-
-def load_document(path: Path) -> list[Chunk]:
+def load_document(path):
     path = Path(path)
-    text = "\n\n".join(_blocks(Document(str(path))))
-    return [
-        Chunk(fragment, path.name, number)
-        for number, fragment in enumerate(split_text(text))
-    ]
-
-
-def load_directory(directory: Path) -> list[Chunk]:
-    paths = sorted(
-        path for path in Path(directory).iterdir()
-        if path.is_file() and path.suffix.lower() == ".docx" and not path.name.startswith("~$")
-    )
-    if not paths:
-        raise ValueError("В data/documents/ не найдены DOCX-документы.")
+    if path.name not in DOCUMENTS or path.suffix != ".txt":
+        raise ValueError("RAG 2 использует только Кодекс.txt и Порядок.txt.")
+    text = path.read_text(encoding="utf-8-sig")
+    if not text.strip():
+        raise ValueError("Нормативный TXT пуст.")
+    headings, units, pending = {}, [], []
+    pending_clause = ""
+    def context():
+        return list(headings.items())
+    def flush():
+        nonlocal pending, pending_clause
+        if pending:
+            units.append(("\n\n".join(pending), context(), pending_clause, "", "provision"))
+        pending, pending_clause = [], ""
+    for block in re.split(r"\n\s*\n", text.strip()):
+        block = block.strip()
+        note = NOTE.match(block)
+        if note:
+            flush()
+            units.append((block, [("", "Сноски")], "", "Сноска " + note[1], "note"))
+            continue
+        matched = NUMBERED.match(block)
+        is_heading = (matched and len(matched[2]) <= 160 and "\n" not in block
+                      and "|" not in block and ";" not in block
+                      and not matched[2].endswith((".", ":", ";", "!", "?")))
+        if is_heading:
+            flush()
+            ident, title = matched.groups()
+            headings = {n: t for n, t in headings.items() if ident.startswith(n + ".")}
+            headings[ident] = title
+            continue
+        if " | " in block:
+            flush()
+            cells = block.split(" | ")
+            if len(cells) == 2 and NUMBERED.match(cells[1]):
+                for item in re.split(r";\s*(?=\d+(?:\.\d+)*[.)]\s)", cells[1]):
+                    number = NUMBERED.match(item.strip())
+                    units.append((item.strip(), context(), number[1] if number else "", cells[0], "table"))
+            else:
+                units.append((block, context(), "", "", "table"))
+            continue
+        if matched:
+            flush()
+            pending_clause = matched[1]
+        pending.append(block)
+    flush()
     chunks = []
-    for path in paths:
-        fragments = load_document(path)
-        if not fragments:
-            raise ValueError(f"Документ {path.name} не содержит извлекаемого текста.")
-        chunks.extend(fragments)
+    for body, parents, clause, scope, kind in units:
+        section_number, section_title = parents[-1] if parents else ("", "")
+        header = "\n".join((n + ". " if n else "") + title for n, title in parents)
+        if scope:
+            header += "\nКонтекст таблицы: " + scope
+        if clause:
+            header += "\nПункт: " + clause
+        prefix = header.strip() + "\n\n" if header.strip() else ""
+        if len(prefix) >= MAX_CHUNK // 2:
+            raise ValueError("Слишком длинный контекст нормативного раздела.")
+        for part, fragment in enumerate(split_text(body, MAX_CHUNK - len(prefix)), 1):
+            if fragment.strip():
+                chunks.append(Chunk(prefix + fragment.strip(), path.name, len(chunks) + 1,
+                                    section_number, section_title, clause, scope, part, kind))
+    if not chunks:
+        raise ValueError("В TXT не найдены нормативные фрагменты.")
     return chunks
+
+def load_directory(directory):
+    directory = Path(directory)
+    if not directory.is_dir():
+        raise ValueError("Не найдены Кодекс.txt и Порядок.txt.")
+    with documents_lock(directory):
+        if (directory / ".rag_documents.pending").exists():
+            raise ValueError("Подготовка TXT не завершена. Повторите scripts/prepare_rag_documents.py.")
+        chunks = []
+        for name in DOCUMENTS:
+            if not (directory / name).is_file():
+                raise ValueError("Не найдены Кодекс.txt и Порядок.txt.")
+            chunks.extend(load_document(directory / name))
+        return chunks
