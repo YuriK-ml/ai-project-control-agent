@@ -482,11 +482,114 @@ class IntelligenceTest(unittest.TestCase):
             self.assertNotIn("intelligence_active_answer", app.session_state)
             self.assertEqual(len(app.session_state["intelligence_chat"]), 1)
 
+    def test_queued_material_callback_after_invalidation_cannot_read_deleted_or_reused_key(self):
+        state = {"intelligence_search_results": {"evidence": [{}, {}]},
+                 "intelligence_selection_generation": 4, "intelligence_material_0": True,
+                 "intelligence_selected_materials": {"1"}}
+        with patch.object(ui.st, "session_state", state):
+            ui._invalidate_sources()
+            # The invalidation callback leaves widget keys alive for the batch.
+            self.assertTrue(state["intelligence_material_0"])
+            ui._select_material("0", "intelligence_material_0", 4)
+            self.assertNotIn("intelligence_selected_materials", state)
+            state["intelligence_search_results"] = {"evidence": [{}, {}]}
+            ui._reset_material_widgets()
+            self.assertFalse(state["intelligence_material_0"])
+            ui._select_material("0", "intelligence_material_0", 4)
+            self.assertNotIn("intelligence_selected_materials", state)
+            # A widget unmounted by Streamlit is not a valid selection event.
+            del state["intelligence_material_0"]
+            ui._select_material("0", "intelligence_material_0", 5)
+            self.assertNotIn("intelligence_selected_materials", state)
+
+    def test_search_and_checkbox_in_same_batch_and_top_k_change(self):
+        rules = [{"kind": "regulation", "source": f"Policy{n}", "text": f"Original {n}"} for n in range(2)]
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", return_value=rules), patch.object(ui, "answer") as model:
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            app.text_area(key="intelligence_question").set_value("Search").run()
+            app.button(key="intelligence_local_search").click().run()
+            app.checkbox(key="intelligence_material_0").check().run()
+            app.checkbox(key="intelligence_material_0").uncheck().run()
+            app.text_area(key="intelligence_question").set_value("New search")
+            app.checkbox(key="intelligence_material_1").check()
+            app.run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertNotIn("intelligence_search_results", app.session_state)
+            app.button(key="intelligence_local_search").click().run()
+            self.assertFalse(app.checkbox(key="intelligence_material_0").value)
+            self.assertFalse(app.checkbox(key="intelligence_material_1").value)
+            app.checkbox(key="intelligence_material_0").check()
+            app.checkbox(key="intelligence_material_1").check().run()
+            self.assertEqual(app.session_state["intelligence_selected_materials"], {"0", "1"})
+            app.selectbox(key="intelligence_top_k").set_value(3)
+            app.checkbox(key="intelligence_material_0").uncheck().run()
+            self.assertFalse(app.exception, app.exception)
+            app.button(key="intelligence_local_search").click().run()
+            self.assertTrue(all(not checkbox.value for checkbox in app.checkbox))
+            model.assert_not_called()
+
+    def test_ai_question_edit_preserves_selection_and_only_ai_field_is_submitted(self):
+        rules = [{"kind": "regulation", "source": f"Policy{n}", "text": f"Original {n}"} for n in range(2)]
+        def fake_answer(question, evidence, language, *, before_llm):
+            before_llm()
+            return {"answer": "Synthetic answer", "citations": []}, []
+        with patch("ui_access.current_role", return_value="full"), patch.object(ui, "retrieve_regulations", return_value=rules) as rag, patch.object(ui, "answer", side_effect=fake_answer) as model:
+            app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
+            app.text_area(key="intelligence_question").set_value("Find schedule rules").run()
+            app.button(key="intelligence_local_search").click().run()
+            self.assertEqual(app.text_area(key="intelligence_ai_question").value, "Find schedule rules")
+            app.checkbox(key="intelligence_material_0").check()
+            app.checkbox(key="intelligence_material_1").check().run()
+            cached = app.session_state["intelligence_search_results"]
+            app.text_area(key="intelligence_ai_question").set_value("Who must approve the schedule?").run()
+            self.assertEqual(app.session_state["intelligence_search_results"], cached)
+            self.assertEqual(app.session_state["intelligence_selected_materials"], {"0", "1"})
+            self.assertTrue(all(checkbox.value for checkbox in app.checkbox))
+            app.button(key="intelligence_answer").click().run()
+            self.assertFalse(app.exception, app.exception)
+            self.assertEqual(model.call_args.args[0], "Who must approve the schedule?")
+            self.assertEqual(model.call_args.args[1], rules)
+            self.assertEqual(app.session_state["intelligence_chat"][0]["question"], "Who must approve the schedule?")
+            app.text_area(key="intelligence_ai_question").set_value("Another AI question").run()
+            self.assertNotIn("intelligence_active_answer", app.session_state)
+            self.assertEqual(app.session_state["intelligence_search_results"], cached)
+            app.button(key="intelligence_local_search").click().run()
+            self.assertFalse(app.exception)
+            rag.assert_called_once()
+            model.assert_called_once()
+
 
 class IntelligenceNavigationTest(unittest.TestCase):
     def setUp(self):
         from test_agent_settings import AgentSettingsInterfaceTest
         AgentSettingsInterfaceTest.setUp(self)
+
+    def test_separate_fields_and_localized_titles_survive_navigation(self):
+        rules = [{"kind": "regulation", "source": f"Policy{n}", "text": f"Original {n}"} for n in range(2)]
+        with patch.object(ui, "retrieve_regulations", return_value=rules) as rag:
+            app = AppTest.from_string("import streamlit_app as ui\nui.main()").run(timeout=20)
+            app.radio(key="main_section").set_value("Project Intelligence").run()
+            self.assertEqual(app.radio(key="main_section").options[2], "Проектная аналитика")
+            self.assertIn("Проектная аналитика", [h.value for h in app.header])
+            app.text_area(key="intelligence_question").set_value("Search rules").run()
+            app.button(key="intelligence_local_search").click().run()
+            app.checkbox(key="intelligence_material_0").check()
+            app.checkbox(key="intelligence_material_1").check().run()
+            app.text_area(key="intelligence_ai_question").set_value("Discuss selected rules").run()
+            for locale in ("EN", "RU"):
+                app.selectbox(key="ui_language").set_value(locale).run()
+                title = "Project Intelligence" if locale == "EN" else "Проектная аналитика"
+                self.assertEqual(app.radio(key="main_section").value, "Project Intelligence")
+                self.assertEqual(app.radio(key="main_section").options[2], title)
+                self.assertIn(title, [h.value for h in app.header])
+                for section in ("Агент", "Дополнительно", "Project Intelligence"):
+                    app.radio(key="main_section").set_value(section).run(timeout=20)
+                self.assertFalse(app.exception, app.exception)
+                self.assertEqual(app.text_area(key="intelligence_question").value, "Search rules")
+                self.assertEqual(app.text_area(key="intelligence_ai_question").value, "Discuss selected rules")
+                self.assertTrue(all(c.value for c in app.checkbox))
+            rag.assert_called_once()
+            self.api.assert_not_called()
 
     def test_navigation_preserves_sources_draft_history_answers_and_counter(self):
         def fake_answer(question, evidence, language, *, before_llm):

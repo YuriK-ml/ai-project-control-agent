@@ -128,7 +128,10 @@ class AgentLocalizationTest(unittest.TestCase):
                     # server update carrying the selected label after relabeling.
                     self.assertTrue(radio.proto.set_value)
                     self.assertEqual(radio.proto.raw_value, radio.options[expected_index])
-                    self.assertEqual(radio.options, ["Agent", "Additional", "Project Intelligence"] if lang == "EN" else ["Агент", "Дополнительно", "Project Intelligence"])
+                    self.assertEqual(radio.options, ["Agent", "Additional", "Project Intelligence"] if lang == "EN" else ["Агент", "Дополнительно", "Проектная аналитика"])
+                    if section == "Project Intelligence":
+                        self.assertIn("Project Intelligence" if lang == "EN" else "Проектная аналитика",
+                                      [header.value for header in app.header])
                     self.assertFalse(app.exception, app.exception)
         self.api.assert_not_called()
         self.generate.assert_not_called()

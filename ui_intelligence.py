@@ -57,14 +57,32 @@ def _find_sources(root, rows, question, scope, top_k=5):
 
 
 def _invalidate_sources():
-    for key in list(st.session_state):
-        if key.startswith("intelligence_material_") or key in (
-                "intelligence_search_results", "intelligence_selected_materials",
-                "intelligence_archive_page", "intelligence_saved_page", "intelligence_active_answer"):
-            del st.session_state[key]
+    # Streamlit has already queued callbacks for every changed widget in a batch.
+    # Never delete their keys here: a later checkbox callback may still need them.
+    for key in ("intelligence_search_results", "intelligence_selected_materials",
+                "intelligence_saved_page", "intelligence_active_answer"):
+        st.session_state.pop(key, None)
+    st.session_state["intelligence_selection_generation"] = st.session_state.get("intelligence_selection_generation", 0) + 1
+    st.session_state["intelligence_reset_material_widgets"] = True
 
 
-def _select_material(position, key):
+def _reset_material_widgets():
+    # Apply resets during rendering, before any material/page widget is created.
+    if st.session_state.pop("intelligence_reset_material_widgets", False):
+        for key in list(st.session_state):
+            if key.startswith("intelligence_material_") and key.removeprefix("intelligence_material_").isdigit():
+                st.session_state[key] = False
+        st.session_state["intelligence_archive_page"] = 1
+        st.session_state["intelligence_saved_page"] = 1
+
+
+def _select_material(position, key, generation):
+    # Reject events from an invalidated result set, including queued old widgets.
+    cached = st.session_state.get("intelligence_search_results")
+    if (generation != st.session_state.get("intelligence_selection_generation", 0)
+            or not cached or key not in st.session_state
+            or not position.isdigit() or int(position) >= len(cached["evidence"])):
+        return
     st.session_state.pop("intelligence_active_answer", None)
     selected = set(st.session_state.get("intelligence_selected_materials", set()))
     if st.session_state[key]:
@@ -77,7 +95,8 @@ def _select_material(position, key):
 def _material_checkbox(position):
     key = "intelligence_material_" + position
     st.session_state.setdefault(key, position in st.session_state.get("intelligence_selected_materials", set()))
-    st.checkbox(tr("Включить в AI-контекст"), key=key, on_change=_select_material, args=(position, key),
+    generation = st.session_state.get("intelligence_selection_generation", 0)
+    st.checkbox(tr("Включить в AI-контекст"), key=key, on_change=_select_material, args=(position, key, generation),
                 label_visibility="collapsed", help=tr("Включить в AI-контекст"))
 
 
@@ -104,6 +123,7 @@ def _open_saved_report(run_id):
 
 
 def _show_matches(evidence):
+    _reset_material_widgets()
     st.caption(tr("Найденные фрагменты"))
     if not evidence:
         st.info(tr("Подтверждающие сведения не найдены."))
@@ -194,6 +214,11 @@ def _remember_question():
     st.session_state["intelligence_saved_question"] = st.session_state["intelligence_question"]
 
 
+def _remember_ai_question():
+    st.session_state["intelligence_saved_ai_question"] = st.session_state["intelligence_ai_question"]
+    st.session_state.pop("intelligence_active_answer", None)
+
+
 def _restore_question(question):
     st.session_state.pop("intelligence_active_answer", None)
     if question != st.session_state.get("intelligence_saved_question", ""):
@@ -249,7 +274,7 @@ def _show_consultation_history(active):
 
 
 def render_intelligence(root):
-    st.header("Project Intelligence")
+    st.header(tr("Project Intelligence"))
     # Render before the tabs so both paid actions share this visible counter.
     counter = st.empty()
     st.caption(tr("Лимит текущего сеанса, независим от запусков Project Agent"))
@@ -286,7 +311,7 @@ def _knowledge(root, rows):
             st.button(label, key=f"intelligence_recent_{index}", help=previous,
                       on_click=_restore_question, args=(previous,), type="tertiary")
     st.session_state.setdefault("intelligence_question", st.session_state.get("intelligence_saved_question", ""))
-    question = st.text_area(tr("Ваш вопрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
+    question = st.text_area(tr("Поисковый запрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
     top_k = st.session_state.get("intelligence_saved_top_k", 5)
     if scope != "archive":
         st.session_state.setdefault("intelligence_top_k", top_k)
@@ -300,6 +325,9 @@ def _knowledge(root, rows):
         try:
             with st.spinner(tr("Ищу информацию…")):
                 _find_sources(root, rows, question, scope, top_k)
+            if not st.session_state.get("intelligence_saved_ai_question", "").strip():
+                st.session_state["intelligence_saved_ai_question"] = question
+                st.session_state["intelligence_ai_question"] = question
         except Exception as error:
             _diagnose(error, "preparation")
     cached = st.session_state.get("intelligence_search_results")
@@ -317,7 +345,9 @@ def _knowledge(root, rows):
                     "score", "facts", "management_assessment", "recommended_action")}
                   for index, match in enumerate(cached["evidence"]) if str(index) in selected]
     st.caption(tr("Выбрано материалов: {count}", count=len(chosen)))
-    if st.button(tr("Сформировать AI-ответ"), key="intelligence_answer", disabled=not access.can_modify() or not chosen):
+    st.session_state.setdefault("intelligence_ai_question", st.session_state.get("intelligence_saved_ai_question", ""))
+    ai_question = st.text_area(tr("Вопрос к AI"), max_chars=2000, key="intelligence_ai_question", on_change=_remember_ai_question)
+    if st.button(tr("Сформировать AI-ответ"), key="intelligence_answer", disabled=not access.can_modify() or not chosen or not ai_question.strip()):
         stage = "access"
         try:
             _check_access()
@@ -327,9 +357,9 @@ def _knowledge(root, rows):
                     raise ConsultationError("preparation", "stale_selection")
                 selected_evidence(chosen)
                 stage = "llm"
-                result, evidence = answer(question, chosen, language().lower(), before_llm=_reserve)
+                result, evidence = answer(ai_question, chosen, language().lower(), before_llm=_reserve)
             history = st.session_state.get("intelligence_chat", [])
-            message = {"question": question, "result": result, "evidence": evidence,
+            message = {"question": ai_question, "search_query": question, "result": result, "evidence": evidence,
                        "answered_at": datetime.now(timezone.utc).isoformat(),
                        "context_key": cached["key"], "selected": set(selected)}
             st.session_state["intelligence_chat"] = (history + [message])[-10:]
@@ -341,6 +371,7 @@ def _knowledge(root, rows):
                 _diagnose(error, stage)
     active = st.session_state.get("intelligence_active_answer")
     if not (active and current and active.get("context_key") == cached["key"]
+            and active["question"] == ai_question
             and active.get("selected") == st.session_state.get("intelligence_selected_materials", set())):
         active = None
     if active:
