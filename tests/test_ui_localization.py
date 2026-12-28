@@ -205,7 +205,7 @@ class TranslationCoverageTest(unittest.TestCase):
             search.return_value = [{"source": "Регламент.docx", "text": "Исходный нормативный фрагмент"}]
             app = AppTest.from_string(code).run(timeout=20)
             search.assert_not_called()
-            app.text_input(key="rag_query").set_value("Запрос пользователя")
+            app.text_area(key="rag_query").set_value("Запрос пользователя")
             app.button(key="rag_search").click().run(timeout=20)
             search.assert_called_once_with(factory.return_value, "Запрос пользователя", top_k=5)
             self.assertIn("Исходный нормативный фрагмент", [t.value for t in app.text])
@@ -230,7 +230,7 @@ class TranslationCoverageTest(unittest.TestCase):
                 self.assertEqual(app.selectbox(key="rag_top_k").label,
                                  "Число нормативных фрагментов" if language == "RU" else "Number of regulatory excerpts")
                 search.assert_not_called()
-                app.text_input(key="rag_query").set_value("schedule")
+                app.text_area(key="rag_query").set_value("schedule")
                 for count in (3, 5, 10):
                     app.selectbox(key="rag_top_k").set_value(count).run()
                     search.reset_mock()

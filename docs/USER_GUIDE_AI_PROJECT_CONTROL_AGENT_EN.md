@@ -56,6 +56,8 @@ This is a read-only view of the current export without a new analysis. It may di
 
 The knowledge base uses reviewed TXT prepared from DOCX and text-based PDF, as well as already reviewed text documents. Index status shows availability and chunk count. **Search documents** retrieves original regulatory excerpts for the entered query, including the provision number when identified.
 
+Enter the search query in the multiline field to edit or copy long text. The draft and selected excerpt count survive navigation within the session; F5 may reset an unsent draft. Search runs only through **Search documents**. Expand **Regulatory search history** for the current login’s last 20 successful queries, Moscow timestamps and excerpt counts. **Open** restores the query and settings without running a search. History persists between sessions separately from Project Intelligence; retrieved text is not stored in it.
+
 **Build index** creates a new version from the prepared TXT files. It becomes active only after success; failure preserves the previous index. Search uses an embeddings API, and building the index is also separately chargeable. Both operations require `full`; do not rebuild unnecessarily. For document updates, see [Preparing documents and updating the RAG knowledge base](https://github.com/YuriK-ml/ai-project-control-agent/blob/main/docs/RAG_UPDATE_GUIDE_EN.md).
 
 ## 4. Project Intelligence

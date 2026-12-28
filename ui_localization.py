@@ -5,6 +5,8 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "История нормативного поиска": "Regulatory search history",
+    "Фрагментов: {count}": "Excerpts: {count}",
     "Версия {version}": "Version {version}",
     "Руководство пользователя": "User Guide", "История": "History", "Поисковые запросы": "Search queries",
     "AI-консультации": "AI consultations", "Открыть": "Open", "Сохранённая консультация": "Saved consultation",

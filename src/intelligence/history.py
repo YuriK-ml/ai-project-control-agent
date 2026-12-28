@@ -130,7 +130,9 @@ def load_history(directory, user):
         return empty, 1
 
 
-def _save(directory, user, key, record):
+def _save(directory, user, key, record, limit=LIMIT):
+    if type(limit) is not int or not 1 <= limit <= LIMIT:
+        raise ValueError("Invalid history limit")
     path = _path(directory, user)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.parent.chmod(0o700)
@@ -141,16 +143,16 @@ def _save(directory, user, key, record):
         if key == "searches":
             data[key] = [r for r in data[key] if (r["query"], r["scope"], r["top_k"]) != (record["query"], record["scope"], record["top_k"])]
         timestamp = "used_at" if key == "searches" else "answered_at"
-        data[key] = sorted([record, *data[key]], key=lambda r: r[timestamp], reverse=True)[:LIMIT]
+        data[key] = sorted([record, *data[key]], key=lambda r: r[timestamp], reverse=True)[:limit]
         write_json(path, data)
     return record
 
 
-def remember_search(directory, user, query, scope, top_k, *, used_at=None):
+def remember_search(directory, user, query, scope, top_k, *, used_at=None, limit=LIMIT):
     record = _sanitize({"query": query, "scope": scope, "top_k": top_k,
                         "used_at": used_at or datetime.now(timezone.utc).isoformat()})
     _search(record)
-    return _save(directory, user, "searches", record)
+    return _save(directory, user, "searches", record, limit=limit)
 
 
 def remember_consultation(directory, user, message):

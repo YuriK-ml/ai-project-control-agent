@@ -21,9 +21,12 @@ from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
 from ui_localization import tr, language, display_time as format_moscow_time
 from ui_navigation import APP_VERSION, restore_navigation, remember_navigation, navigation_tabs, select_reports
+from ui_rag_history import (bind_rag_state, remember_rag_query, remember_rag_top_k,
+                            record_rag_search, render_rag_history)
 
 
 def render_knowledge_base(project_root: Path) -> None:
+    bind_rag_state(project_root)
     with st.expander(tr("База знаний (RAG)")):
         if not access.can_modify():
             # PersistentClient may write even during a stats request. Do not open it.
@@ -31,8 +34,9 @@ def render_knowledge_base(project_root: Path) -> None:
             st.caption(tr("Сохранённый индекс: {availability}", availability=tr("найден" if present else "не найден")))
             st.info(tr("Поиск и обновление базы знаний недоступны в режиме просмотра. Сохранённые нормативные выводы доступны в отчётах."))
             st.button(tr("Построить индекс"), key="rag_build", disabled=True)
-            st.text_input(tr("Запрос к нормативным документам"), key="rag_query", disabled=True)
+            st.text_area(tr("Запрос к нормативным документам"), key="rag_query", height=130, max_chars=2000, disabled=True)
             st.button(tr("Найти в документах"), key="rag_search", disabled=True)
+            render_rag_history()
             return
         try:
             from src.rag.index import VectorIndex
@@ -58,13 +62,18 @@ def render_knowledge_base(project_root: Path) -> None:
             tr("Индекс: {availability}. Фрагментов: {chunks}.",
                availability=tr("доступен" if stats["available"] else "отсутствует или пуст"), chunks=stats["chunks"])
         )
-        query = st.text_input(tr("Запрос к нормативным документам"), key="rag_query")
-        top_k = st.selectbox(tr("Число нормативных фрагментов"), (3, 5, 10), index=1, key="rag_top_k")
+        query = st.text_area(tr("Запрос к нормативным документам"), key="rag_query", height=130, max_chars=2000,
+                             on_change=remember_rag_query)
+        top_k = st.selectbox(tr("Число нормативных фрагментов"), (3, 5, 10), key="rag_top_k", on_change=remember_rag_top_k)
         if st.button(tr("Найти в документах"), key="rag_search"):
             try:
                 access.require_modify()
                 with st.spinner(tr("Поиск нормативных фрагментов...")):
                     results = search(index, query, top_k=top_k)
+                try:
+                    record_rag_search(project_root, query, top_k)
+                except (OSError, ValueError, RuntimeError):
+                    st.warning(tr("Поиск выполнен, но историю сохранить не удалось. Проверьте доступность хранилища."))
                 if not results:
                     st.info(tr("Фрагменты не найдены."))
                 for result in results:
@@ -76,6 +85,7 @@ def render_knowledge_base(project_root: Path) -> None:
                 st.info(tr(str(error)))
             except Exception:
                 st.error(tr("Поиск недоступен. Проверьте локальный индекс и доступ к OpenAI."))
+        render_rag_history()
 
 
 def render_control_results(schedules, findings) -> None:

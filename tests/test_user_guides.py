@@ -25,10 +25,16 @@ class GuideFilesTest(unittest.TestCase):
             self.assertIn(url, update_paragraph)
             self.assertEqual(guide.count(url), 1)
             self.assertIn(f'href="{url}"', (ROOT / "static" / f"user_guide_{language}.html").read_text(encoding="utf-8"))
+            self.assertIn('<u><font color="#12669d">', (ROOT / "static" / f"user_guide_{language}.html").read_text(encoding="utf-8"))
             links = [annotation.get_object().get("/A", {}).get("/URI")
                      for page in PdfReader(ROOT / "static" / f"user_guide_{language}.pdf").pages
                      for annotation in page.get("/Annots", [])]
             self.assertIn(url, links)
+            from pypdf.generic import ContentStream
+            reader = PdfReader(ROOT / "static" / f"user_guide_{language}.pdf")
+            colors = [tuple(float(v) for v in operands) for page in reader.pages
+                      for operands, operator in ContentStream(page.get_contents(), reader).operations if operator == b"rg"]
+            self.assertTrue(any(all(abs(a-b) < 0.00001 for a,b in zip(color, (18/255,102/255,157/255))) for color in colors))
 
     def test_both_languages_structure_static_html_and_pdf(self):
         structures = []
