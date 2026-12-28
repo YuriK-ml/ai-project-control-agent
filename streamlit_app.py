@@ -20,6 +20,7 @@ from src.mail.actions import load_actions, record_decision, approve_and_send, is
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
 from ui_localization import tr, language, display_time as format_moscow_time
+from ui_navigation import APP_VERSION, restore_navigation, remember_navigation, navigation_tabs, select_reports
 
 
 def render_knowledge_base(project_root: Path) -> None:
@@ -394,6 +395,7 @@ def open_report(run_id):
     st.session_state["additional_section"] = "Отчёты"
     st.session_state["report_run_id"] = run_id
     st.session_state["scroll_to_job_report"] = True
+    select_reports()
 
 
 def interval_label(hours):
@@ -619,6 +621,7 @@ def render_project_schedules(fixtures):
 
 
 def update_new_report_language():
+    remember_navigation()
     # Resend selected values when format_func changes their translated labels.
     # Otherwise the browser can retain labels no longer present in the options.
     st.session_state["main_section"] = st.session_state.get("main_section", "Агент")
@@ -641,8 +644,10 @@ def main() -> None:
         st.error(tr("Доступ запрещён: имя авторизованного пользователя не подтверждено сервером."))
         st.stop()
         return
+    restore_navigation()
     st.title("AI Project Control Agent")
     st.caption(tr("Интеллектуальный контроль исполнения проектов"))
+    st.caption(tr("Версия {version}", version=APP_VERSION))
     if role == "read_only":
         st.info(tr("Режим просмотра — изменение данных недоступно"))
     banner = "project_control_hero_en.png" if language() == "EN" else "project_control_hero.png"
@@ -650,7 +655,7 @@ def main() -> None:
     navigation, locale = st.columns([5, 3], gap="small", vertical_alignment="center")
     with navigation:
         section = st.radio(tr("Раздел"), ("Агент", "Дополнительно", "Project Intelligence"), horizontal=True,
-                           label_visibility="collapsed", key="main_section",
+                           label_visibility="collapsed", key="main_section", on_change=remember_navigation,
                            format_func={key: tr(key) for key in ("Агент", "Дополнительно", "Project Intelligence")}.__getitem__)
     with locale:
         with st.container(horizontal=True, horizontal_alignment="right"):
@@ -665,8 +670,9 @@ def main() -> None:
         from ui_intelligence import render_intelligence
         render_intelligence(project_root)
         return
-    # Default tabs switch entirely in the browser: the dataframe stays mounted.
-    reports, schedules, knowledge = st.tabs([tr("Отчёты"), tr("Графики проектов"), tr("База знаний (RAG)")])
+    # Keep every panel mounted, including the schedule table, on tab changes.
+    reports, schedules, knowledge = navigation_tabs("additional", {
+        "reports": "Отчёты", "schedules": "Графики проектов", "knowledge": "База знаний (RAG)"})
     with reports:
         render_archive(project_root / "data/analysis_runs")
     with schedules:

@@ -7,6 +7,7 @@ import streamlit as st
 
 import ui_access as access
 from ui_localization import language, tr, display_time
+from ui_navigation import navigation_tabs
 from src.intelligence.archive import (archive_rows, search_archive, select_rows, summarize,
                                       archive_page, group_archive_matches)
 from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_evidence,
@@ -328,20 +329,20 @@ def _show_consultation_history(active):
     data = st.session_state.get("intelligence_history_data", {"searches": [], "consultations": []})
     with st.expander(tr("История"), expanded=False):
         st.caption(tr("История доступна только текущему Basic Auth-логину. При общих реквизитах она общая для использующих их людей."))
-        st.subheader(tr("Поисковые запросы"))
-        for index, record in enumerate(data["searches"]):
-            st.caption(display_time(record["used_at"]) + " · " + record["query"][:80])
-            st.button(tr("Открыть"), key=f"intelligence_recent_{index}", help=record["query"], on_click=_open_search, args=(record,))
-        st.subheader(tr("AI-консультации"))
-        for record in data["consultations"]:
-            st.caption(display_time(record["answered_at"]) + " · " + record["question"][:80])
-            st.button(tr("Открыть"), key="intelligence_consultation_" + record["id"], on_click=_open_consultation, args=(record,))
-        opened = st.session_state.get("intelligence_opened_consultation")
-        if opened:
-            st.caption(tr("Сохранённая консультация") + " · " + display_time(opened["answered_at"]))
-            st.text(opened["question"])
-            st.caption(tr("Поисковый запрос") + ": " + opened["search_query"])
-            _show_answer(opened["result"], opened["evidence"])
+        with st.expander(tr("Поисковые запросы"), expanded=False):
+            for index, record in enumerate(data["searches"]):
+                st.caption(display_time(record["used_at"]) + " · " + record["query"][:80])
+                st.button(tr("Открыть"), key=f"intelligence_recent_{index}", help=record["query"], on_click=_open_search, args=(record,))
+        with st.expander(tr("AI-консультации"), expanded=False):
+            for record in data["consultations"]:
+                st.caption(display_time(record["answered_at"]) + " · " + record["question"][:80])
+                st.button(tr("Открыть"), key="intelligence_consultation_" + record["id"], help=record["question"], on_click=_open_consultation, args=(record,))
+            opened = st.session_state.get("intelligence_opened_consultation")
+            if opened:
+                st.caption(tr("Сохранённая консультация") + " · " + display_time(opened["answered_at"]))
+                st.text(opened["question"])
+                st.caption(tr("Поисковый запрос") + ": " + opened["search_query"])
+                _show_answer(opened["result"], opened["evidence"])
 
 
 def render_intelligence(root):
@@ -357,9 +358,9 @@ def render_intelligence(root):
         rows, errors = [], 0
     if errors:
         st.warning(tr("Повреждённых записей пропущено: {count}", count=errors))
-    knowledge, portfolio = st.tabs([tr("Поиск и AI-консультации"), tr("Портфельная аналитика")])
+    knowledge, portfolio = navigation_tabs("intelligence", {
+        "consultations": "Поиск и AI-консультации", "portfolio": "Портфельная аналитика"})
     with knowledge:
-        st.caption(tr("В разработке"))
         _knowledge(root, rows)
     with portfolio:
         st.info(tr("Будущий функционал. Портфельная аналитика находится в разработке"))

@@ -5,6 +5,7 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Версия {version}": "Version {version}",
     "Руководство пользователя": "User Guide", "История": "History", "Поисковые запросы": "Search queries",
     "AI-консультации": "AI consultations", "Открыть": "Open", "Сохранённая консультация": "Saved consultation",
     "История доступна только текущему Basic Auth-логину. При общих реквизитах она общая для использующих их людей.":
