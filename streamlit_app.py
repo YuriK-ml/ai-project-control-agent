@@ -59,11 +59,12 @@ def render_knowledge_base(project_root: Path) -> None:
                availability=tr("доступен" if stats["available"] else "отсутствует или пуст"), chunks=stats["chunks"])
         )
         query = st.text_input(tr("Запрос к нормативным документам"), key="rag_query")
+        top_k = st.selectbox(tr("Число нормативных фрагментов"), (3, 5, 10), index=1, key="rag_top_k")
         if st.button(tr("Найти в документах"), key="rag_search"):
             try:
                 access.require_modify()
                 with st.spinner(tr("Поиск нормативных фрагментов...")):
-                    results = search(index, query)
+                    results = search(index, query, top_k=top_k)
                 if not results:
                     st.info(tr("Фрагменты не найдены."))
                 for result in results:

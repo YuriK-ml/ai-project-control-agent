@@ -207,7 +207,7 @@ class TranslationCoverageTest(unittest.TestCase):
             search.assert_not_called()
             app.text_input(key="rag_query").set_value("Запрос пользователя")
             app.button(key="rag_search").click().run(timeout=20)
-            search.assert_called_once_with(factory.return_value, "Запрос пользователя")
+            search.assert_called_once_with(factory.return_value, "Запрос пользователя", top_k=5)
             self.assertIn("Исходный нормативный фрагмент", [t.value for t in app.text])
             self.assertIn("Регламент.docx", [t.value for t in app.caption])
             self.assertEqual(app.button(key="rag_build").label, "Build index")
@@ -215,3 +215,34 @@ class TranslationCoverageTest(unittest.TestCase):
             app.button(key="rag_search").click().run(timeout=20)
             self.assertEqual(app.info[0].value, "Enter a search query.")
             self.assertFalse(app.exception, app.exception)
+
+    def test_rag_result_counts_in_both_languages_and_fewer_available_fragments(self):
+        for language in ("RU", "EN"):
+            code = ('import streamlit as st\nfrom pathlib import Path\nimport streamlit_app as ui\n'
+                    f'st.session_state["ui_language"]="{language}"\nui.render_knowledge_base(Path("unused"))')
+            with patch("ui_access.current_role", return_value="full"), patch("src.rag.index.VectorIndex") as factory, patch("src.rag.search.search") as search:
+                factory.return_value.stats.return_value = {"available": True, "chunks": 12, "documents": 2}
+                search.side_effect = lambda index, query, *, top_k: [
+                    {"source": "Policy.txt", "clause": str(n + 1), "text": f"Original context {n + 1}"}
+                    for n in range(top_k)]
+                app = AppTest.from_string(code).run(timeout=20)
+                self.assertEqual(app.selectbox(key="rag_top_k").value, 5)
+                self.assertEqual(app.selectbox(key="rag_top_k").label,
+                                 "Число нормативных фрагментов" if language == "RU" else "Number of regulatory excerpts")
+                search.assert_not_called()
+                app.text_input(key="rag_query").set_value("schedule")
+                for count in (3, 5, 10):
+                    app.selectbox(key="rag_top_k").set_value(count).run()
+                    search.reset_mock()
+                    app.button(key="rag_search").click().run()
+                    search.assert_called_once_with(factory.return_value, "schedule", top_k=count)
+                    self.assertEqual(len(app.text), count)
+                    self.assertEqual([t.value for t in app.text], [f"Original context {n + 1}" for n in range(count)])
+                    self.assertEqual(sum(c.value == "Policy.txt" for c in app.caption), count)
+                    self.assertEqual(sum(c.value.startswith("Нормативный пункт:" if language == "RU" else "Provision:") for c in app.caption), count)
+                    self.assertFalse(app.exception, app.exception)
+                search.side_effect = None
+                search.return_value = [{"source": "Policy.txt", "text": "Only available fragment"}]
+                app.button(key="rag_search").click().run()
+                self.assertEqual([t.value for t in app.text], ["Only available fragment"])
+                factory.return_value.build.assert_not_called()
