@@ -58,6 +58,6 @@ AI Project Control Agent — **универсальный настраиваем
 
 Python 3.11, Streamlit, OpenAI API, ChromaDB. Код: `streamlit_app.py`, `src/agent/`, `src/adapters/`, `src/rag/`, `src/mail/`, `src/workflows/`. Тесты: `python -m unittest discover -s tests -v`.
 
-Секреты, выгрузки PMIS, индекс, задания, архивные JSON и адресная книга в GitHub не публикуются. Для нормативной базы отслеживаются только два проверенных TXT; исходные DOCX исключены из новых коммитов, но их прежние версии остаются в истории Git. Инструкции для пользователя и описание инфраструктуры находятся в документах выше.
+Секреты, выгрузки PMIS, индекс, задания, архивные JSON и адресная книга в GitHub не публикуются. Для нормативной базы публикуются только проверенные TXT; исходные DOCX/PDF исключены из новых коммитов, но их прежние версии остаются в истории Git. Инструкции для пользователя и описание инфраструктуры находятся в документах выше.
 
 **Конкурсные материалы:** [Agent Card, Extended Concept и Business Canvas](https://drive.google.com/drive/folders/1QvSTpUIiETx8VihGPDNdkkbU97skuQG4).

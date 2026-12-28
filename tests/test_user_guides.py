@@ -19,6 +19,11 @@ class GuideFilesTest(unittest.TestCase):
         from pypdf import PdfReader
         for language in ("ru", "en"):
             url = f"https://github.com/YuriK-ml/ai-project-control-agent/blob/main/docs/RAG_UPDATE_GUIDE_{language.upper()}.md"
+            guide = (ROOT / "docs" / f"USER_GUIDE_AI_PROJECT_CONTROL_AGENT_{language.upper()}.md").read_text(encoding="utf-8")
+            knowledge_section = guide.split("### 3.3.", 1)[1].split("## 4.", 1)[0]
+            update_paragraph = next(p for p in knowledge_section.split("\n\n") if "**Построить индекс**" in p or "**Build index**" in p)
+            self.assertIn(url, update_paragraph)
+            self.assertEqual(guide.count(url), 1)
             self.assertIn(f'href="{url}"', (ROOT / "static" / f"user_guide_{language}.html").read_text(encoding="utf-8"))
             links = [annotation.get_object().get("/A", {}).get("/URI")
                      for page in PdfReader(ROOT / "static" / f"user_guide_{language}.pdf").pages
