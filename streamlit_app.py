@@ -76,11 +76,12 @@ def render_knowledge_base(project_root: Path) -> None:
                     st.warning(tr("Поиск выполнен, но историю сохранить не удалось. Проверьте доступность хранилища."))
                 if not results:
                     st.info(tr("Фрагменты не найдены."))
-                for result in results:
-                    st.caption(result["source"])
+                for number, result in enumerate(results, 1):
+                    label = f"{number}. {result['source']}"
                     if result.get("clause"):
-                        st.caption(tr("Нормативный пункт: {clause}", clause=result["clause"]))
-                    st.text(result["text"])
+                        label += " · " + tr("Нормативный пункт: {clause}", clause=result["clause"])
+                    with st.expander(label, expanded=False):
+                        st.text(result["text"])
             except ValueError as error:
                 st.info(tr(str(error)))
             except Exception:

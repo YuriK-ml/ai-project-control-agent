@@ -1,5 +1,7 @@
 # Preparing documents and updating the RAG knowledge base
 
+The RAG knowledge base helps the agent and users find corporate regulatory provisions and support findings with source references. It accepts DOCX, text-based PDF without OCR, and already prepared UTF-8 TXT. Sources are first converted into individual TXT files so that text coverage, numbering, tables and anonymisation can be reviewed before submission to the embeddings API. All reviewed TXT files are then used to build a new index collection, which replaces the active index only after a successful build. Document preparation and review therefore come first; index updating is a separate, deliberate operation. The document set is not restricted to a fixed list.
+
 Administrator guide. TXT preparation, delivery and index building are separate operations. Nothing is automatically indexed, staged or uploaded.
 
 ## 1. Directory and approved inventory
@@ -8,7 +10,7 @@ Use `data/documents/` under the project root. Supported inputs are DOCX, text-ba
 
 Every source follows one rule: `Document.docx` or `Document.pdf` becomes `Document.txt`, retaining its complete stem. Extension case is irrelevant. Output collisions, including case-only and Unicode-normalisation differences, stop preparation. Rename conflicting sources before proceeding.
 
-Review every source's purpose first. Do not include an unreviewed PM system instruction or any unrelated third document without approval. Move it out of the directory yourself or pass its exact basename using repeatable `--exclude-source`. Excluding a source does not exclude a pre-existing TXT: review that separately. The script does not infer a document's purpose or automatically remove obsolete standalone TXT.
+Review every source's purpose first. Do not include unrelated or unreviewed documents without approval. Move it out of the directory yourself or pass its exact basename using repeatable `--exclude-source`. Excluding a source does not exclude a pre-existing TXT: review that separately. The script does not infer a document's purpose or automatically remove obsolete standalone TXT.
 
 ```powershell
 Get-ChildItem data/documents -File | Select-Object Name, Length

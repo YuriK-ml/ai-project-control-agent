@@ -209,7 +209,7 @@ class TranslationCoverageTest(unittest.TestCase):
             app.button(key="rag_search").click().run(timeout=20)
             search.assert_called_once_with(factory.return_value, "Запрос пользователя", top_k=5)
             self.assertIn("Исходный нормативный фрагмент", [t.value for t in app.text])
-            self.assertIn("Регламент.docx", [t.value for t in app.caption])
+            self.assertIn("1. Регламент.docx", [e.label for e in app.expander])
             self.assertEqual(app.button(key="rag_build").label, "Build index")
             search.side_effect = ValueError("Введите запрос для поиска.")
             app.button(key="rag_search").click().run(timeout=20)
@@ -238,8 +238,11 @@ class TranslationCoverageTest(unittest.TestCase):
                     search.assert_called_once_with(factory.return_value, "schedule", top_k=count)
                     self.assertEqual(len(app.text), count)
                     self.assertEqual([t.value for t in app.text], [f"Original context {n + 1}" for n in range(count)])
-                    self.assertEqual(sum(c.value == "Policy.txt" for c in app.caption), count)
-                    self.assertEqual(sum(c.value.startswith("Нормативный пункт:" if language == "RU" else "Provision:") for c in app.caption), count)
+                    blocks = [e for e in app.expander if re.match(r"^\d+\. Policy\.txt", e.label)]
+                    clause_label = "Нормативный пункт:" if language == "RU" else "Provision:"
+                    self.assertEqual([e.label for e in blocks], [f"{n + 1}. Policy.txt · {clause_label} {n + 1}" for n in range(count)])
+                    self.assertTrue(all(not e.proto.expanded for e in blocks))
+                    self.assertEqual([e.text[0].value for e in blocks], [f"Original context {n + 1}" for n in range(count)])
                     self.assertFalse(app.exception, app.exception)
                 search.side_effect = None
                 search.return_value = [{"source": "Policy.txt", "text": "Only available fragment"}]
