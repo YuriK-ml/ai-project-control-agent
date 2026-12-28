@@ -1,4 +1,4 @@
-"""Prepare two local UTF-8 review copies; never index, upload or stage them.
+"""Prepare local UTF-8 review copies from DOCX and text PDFs; never index, upload or stage them.
 
 Run from any directory: python scripts/prepare_rag_documents.py
 Only document bodies and referenced notes are read as content. Word properties,
@@ -20,10 +20,6 @@ from zipfile import ZipFile
 
 
 W = "{http://schemas.openxmlformats.org/wordprocessingml/2006/main}"
-SOURCES = {
-    "1. Кодекс по реализации ИТ-проектов.docx": "Кодекс.txt",
-    "2. Порядок ведения ИТ-проектов.docx": "Порядок.txt",
-}
 AUDIT_PATTERNS = {
     "specified_organization": re.compile(r"росатом|rosatom|гринатом|атомэнерг[а-яё]*", re.I),
     "organization_name": re.compile(
@@ -383,6 +379,8 @@ def audit(text):
 
 def _atomic_bytes(path, content):
     temporary = path.with_name(path.name + ".tmp")
+    if path.is_symlink() or temporary.is_symlink():
+        raise ValueError("unsafe_temporary_path")
     try:
         with temporary.open("wb") as file:
             file.write(content)
@@ -393,92 +391,187 @@ def _atomic_bytes(path, content):
         temporary.unlink(missing_ok=True)
 
 
-def recover_pair(directory):
-    """Called under the documents lock. A crash marker prevents mixed indexing."""
+def _checked_outputs(names):
+    from src.rag.loader import document_name_key
+    seen = set()
+    for name in names:
+        key = document_name_key(name)
+        if Path(name).suffix.lower() != ".txt" or key in seen:
+            raise ValueError("conflicting_output_names")
+        seen.add(key)
+
+
+def recover_documents(directory):
+    """Restore the whole interrupted set, including legacy boolean-map markers."""
     marker = directory / ".rag_documents.pending"
     if not marker.exists():
         return
     present = json.loads(marker.read_text(encoding="utf-8"))
-    if set(present) != set(SOURCES.values()) or any(type(v) is not bool for v in present.values()):
-        raise ValueError("Invalid preparation recovery marker; inspect local files")
-    if any(was_present and not (directory / ("." + name + ".previous")).is_file()
+    if not isinstance(present, dict) or not present or any(type(v) is not bool for v in present.values()):
+        raise ValueError("invalid_recovery_marker")
+    _checked_outputs(present)
+    if any(was_present and (not (directory / ("." + name + ".previous")).is_file()
+                           or (directory / ("." + name + ".previous")).is_symlink())
            for name, was_present in present.items()):
-        raise ValueError("Preparation backup missing; do not index until reviewed")
+        raise ValueError("preparation_backup_missing")
     for name, was_present in present.items():
         path = directory / name
+        if path.is_symlink():
+            raise ValueError("unsafe_output_path")
         if was_present:
             _atomic_bytes(path, (directory / ("." + name + ".previous")).read_bytes())
         else:
             path.unlink(missing_ok=True)
     marker.unlink()
-    for name in SOURCES.values():
+    for name in present:
         (directory / ("." + name + ".previous")).unlink(missing_ok=True)
+        (directory / ("." + name + ".pending")).unlink(missing_ok=True)
 
 
-def publish_pair(directory, prepared):
-    from src.rag.loader import documents_lock
+def _publish_documents(directory, prepared, retire):
+    from src.rag.loader import chunks_from_text
+    outputs = [name for name, _, _ in prepared]
+    affected = outputs + list(retire)
+    _checked_outputs(affected)
+    for name, text, _ in prepared:
+        chunks_from_text(text, name)
     marker = directory / ".rag_documents.pending"
+    present = {name: (directory / name).is_file() for name in affected}
+    if any((directory / name).is_symlink() for name in affected):
+        raise ValueError("unsafe_output_path")
+    try:
+        # Stage every output and backup before changing any visible TXT.
+        for name in affected:
+            if present[name]:
+                _atomic_bytes(directory / ("." + name + ".previous"), (directory / name).read_bytes())
+        for name, text, _ in prepared:
+            _atomic_bytes(directory / ("." + name + ".pending"), text.encode("utf-8"))
+        if not affected:
+            return
+        _atomic_bytes(marker, json.dumps(present).encode("utf-8"))
+        for name in outputs:
+            os.replace(directory / ("." + name + ".pending"), directory / name)
+        for name in retire:
+            (directory / name).unlink()
+        marker.unlink()
+    except Exception:
+        if marker.exists():
+            recover_documents(directory)
+        raise
+    finally:
+        if not marker.exists():
+            for name in affected:
+                (directory / ("." + name + ".previous")).unlink(missing_ok=True)
+                (directory / ("." + name + ".pending")).unlink(missing_ok=True)
+
+
+def publish_documents(directory, prepared, retire=()):
+    from src.rag.loader import documents_lock
     with documents_lock(directory):
-        recover_pair(directory)
-        present = {name: (directory / name).is_file() for name in SOURCES.values()}
-        try:
-            # Stage both outputs and backups before touching either checked TXT.
-            for name, text, _ in prepared:
-                path = directory / name
-                if present[name]:
-                    _atomic_bytes(directory / ("." + name + ".previous"), path.read_bytes())
-                _atomic_bytes(directory / ("." + name + ".pending"), text.encode("utf-8"))
-            _atomic_bytes(marker, json.dumps(present).encode("utf-8"))
-            for name in SOURCES.values():
-                os.replace(directory / ("." + name + ".pending"), directory / name)
-            marker.unlink()
-        except Exception:
-            if marker.exists():
-                recover_pair(directory)
-            raise
-        finally:
-            if not marker.exists():
-                for name in SOURCES.values():
-                    (directory / ("." + name + ".previous")).unlink(missing_ok=True)
-                    (directory / ("." + name + ".pending")).unlink(missing_ok=True)
+        recover_documents(directory)
+        _publish_documents(directory, prepared, retire)
 
 
-def main(directory=None):
+def discover_sources(directory, excluded):
+    from src.rag.loader import document_name_key
+    excluded = set(excluded)
+    paths = sorted((p for p in directory.iterdir() if not p.name.startswith(".")
+                    and p.suffix.lower() in (".docx", ".pdf")), key=lambda p: document_name_key(p.name))
+    if not excluded.issubset({p.name for p in paths}):
+        raise ValueError("excluded_source_not_found")
+    paths = [p for p in paths if p.name not in excluded]
+    if any(p.is_symlink() or not p.is_file() for p in paths):
+        raise ValueError("unsafe_source_path")
+    _checked_outputs([p.stem + ".txt" for p in paths])
+    return paths
+
+
+def retirements(existing, prepared, replacements):
+    """Only exact duplicate aliases or explicitly approved old->new mappings."""
+    new = {name: text for name, text, _ in prepared}
+    retired = dict(replacements)
+    if any(old not in existing or old in new or target not in new or old == target
+           for old, target in retired.items()):
+        raise ValueError("invalid_txt_replacement")
+    for name, text in existing.items():
+        if name in new or name in retired:
+            continue
+        matches = [target for target, content in new.items() if text.strip() == content.strip()]
+        if len(matches) > 1:
+            raise ValueError("ambiguous_duplicate_txt")
+        if matches:
+            retired[name] = matches[0]
+    return retired
+
+
+def main(directory=None, *, exclude_sources=(), replacements=()):
     root = Path(__file__).resolve().parents[1]
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
-    from src.rag.loader import documents_lock
+    from src.rag.loader import documents_lock, txt_paths, chunks_from_text
     directory = Path(directory) if directory is not None else root / "data/documents"
     with documents_lock(directory):
-        recover_pair(directory)
-    prepared = []
-    # Extract and validate both documents before replacing either review copy.
-    for source, output in SOURCES.items():
-        with ZipFile(directory / source) as package:
-            extractor = Extractor(package)
-            text = extractor.extract()
-        text, cleaning = anonymize(text)
-        prepared.append((output, text, {"source": source, "output": output,
-                         "characters": len(text), "lines": len(text.splitlines()),
-                         "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
-                         "structure": dict(extractor.stats), "anonymization": cleaning, "findings": audit(text)}))
-    suspicious = any(r[2]["findings"] for r in prepared)
-    for _, _, report in prepared:
-        report["findings"] = [{"category": f["category"], "occurrences": f["occurrences"],
-                               "unique_candidates": f["unique_candidates"],
-                               "lines": sorted({line for v in f["examples"].values() for line in v["lines"]})[:10]}
-                              for f in report["findings"]]
-    if not suspicious:
-        publish_pair(directory, prepared)
-    print(json.dumps({"local_review_only": True, "review_required": suspicious, "updated": not suspicious,
+        recover_documents(directory)
+        sources = discover_sources(directory, exclude_sources)
+        existing = {p.name: p.read_text(encoding="utf-8-sig") for p in txt_paths(directory)}
+        outputs = {p.stem + ".txt" for p in sources}
+        _checked_outputs(list(outputs) + [name for name in existing if name not in outputs])
+        if not sources and not existing:
+            raise ValueError("no_supported_documents")
+        prepared = []
+        for source in sources:
+            if source.suffix.lower() == ".docx":
+                with ZipFile(source) as package:
+                    extractor = Extractor(package)
+                    text = extractor.extract()
+                structure = dict(extractor.stats)
+            else:
+                from scripts.pdf_to_text import extract_pdf
+                text, structure = extract_pdf(source)
+            text, cleaning = anonymize(text)
+            output = source.stem + ".txt"
+            chunks_from_text(text, output)
+            prepared.append((output, text, {"source": source.name, "output": output,
+                             "characters": len(text), "lines": len(text.splitlines()),
+                             "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+                             "structure": structure, "anonymization": cleaning, "findings": audit(text)}))
+        retired = retirements(existing, prepared, replacements)
+        reports = [r[2] for r in prepared]
+        for name, text in existing.items():
+            if name not in outputs and name not in retired:
+                chunks_from_text(text, name)
+                reports.append({"source": name, "output": name, "already_prepared": True,
+                                "lines": len(text.splitlines()), "findings": audit(text)})
+        suspicious = any(r["findings"] or r.get("structure", {}).get("pages_without_text", 0) for r in reports)
+        for report in reports:
+            report["findings"] = [{"category": f["category"], "occurrences": f["occurrences"],
+                                   "unique_candidates": f["unique_candidates"],
+                                   "lines": sorted({line for v in f["examples"].values() for line in v["lines"]})[:10]}
+                                  for f in report["findings"]]
+        if not suspicious:
+            _publish_documents(directory, prepared, retired)
+    print(json.dumps({"local_review_only": True, "review_required": bool(suspicious), "updated": not suspicious,
+                      "excluded_sources": list(exclude_sources), "retired_txt": retired if not suspicious else {},
                       "note": "Heuristic checks do not prove anonymity. Nothing was indexed, staged or uploaded.",
-                      "documents": [r[2] for r in prepared]}, ensure_ascii=False, indent=2))
+                      "documents": reports}, ensure_ascii=False, indent=2))
     return 2 if suspicious else 0
 
 
 if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="Prepare reviewed UTF-8 TXT from local DOCX/text PDF; never index or upload.")
+    parser.add_argument("--directory", type=Path, help="Default: data/documents in the project root")
+    parser.add_argument("--exclude-source", action="append", default=[], help="Exact source basename to leave unprocessed; repeatable")
+    parser.add_argument("--replace-txt", action="append", default=[], metavar="OLD=NEW", help="Explicitly retire an old TXT only after NEW has been prepared; repeatable")
+    args = parser.parse_args()
     try:
-        raise SystemExit(main())
+        replacements = []
+        for item in args.replace_txt:
+            old, separator, new = item.partition("=")
+            if not separator or not old or not new or any(name == old for name, _ in replacements):
+                raise ValueError("invalid_txt_replacement")
+            replacements.append((old, new))
+        raise SystemExit(main(args.directory, exclude_sources=args.exclude_source, replacements=replacements))
     except Exception:
-        print("Preparation failed. Checked TXT were not published; rerun preparation to recover any interrupted pair.", file=sys.stderr)
+        print("Preparation failed. No partial set should be indexed. Rerun preparation to recover an interrupted update; check names, formats, and source inventory.", file=sys.stderr)
         raise SystemExit(1)

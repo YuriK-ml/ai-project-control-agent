@@ -15,6 +15,16 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 class GuideFilesTest(unittest.TestCase):
+    def test_admin_instruction_links_in_both_static_formats(self):
+        from pypdf import PdfReader
+        for language in ("ru", "en"):
+            url = f"https://github.com/YuriK-ml/ai-project-control-agent/blob/main/docs/RAG_UPDATE_GUIDE_{language.upper()}.md"
+            self.assertIn(f'href="{url}"', (ROOT / "static" / f"user_guide_{language}.html").read_text(encoding="utf-8"))
+            links = [annotation.get_object().get("/A", {}).get("/URI")
+                     for page in PdfReader(ROOT / "static" / f"user_guide_{language}.pdf").pages
+                     for annotation in page.get("/Annots", [])]
+            self.assertIn(url, links)
+
     def test_both_languages_structure_static_html_and_pdf(self):
         structures = []
         for language in ("RU", "EN"):

@@ -8,4 +8,4 @@
 В приложении кнопка **Руководство пользователя / User Guide** рядом с RU/EN открывает
 соответствующую версию на домене приложения. На странице доступно скачивание PDF.
 
-[Обновление нормативной базы RAG 2](RAG_UPDATE_GUIDE_RU.md) · [Архитектура](ARCHITECTURE_AI_PROJECT_CONTROL_AGENT.md)
+[Подготовка документов и обновление базы знаний RAG](RAG_UPDATE_GUIDE_RU.md) · [RAG update guide (EN)](RAG_UPDATE_GUIDE_EN.md) · [Архитектура](ARCHITECTURE_AI_PROJECT_CONTROL_AGENT.md)

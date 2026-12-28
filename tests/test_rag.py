@@ -25,12 +25,12 @@ class RagTest(unittest.TestCase):
         self.embed = Mock(side_effect=fake_embeddings)
         self.index = VectorIndex(self.root / 'index', self.embed)
 
-    def test_only_two_txt_and_structural_metadata(self):
+    def test_all_txt_and_structural_metadata(self):
         (self.documents / 'ignored.docx').write_bytes(b'not a document')
-        (self.documents / 'ignored.txt').write_text('must not be indexed')
+        (self.documents / 'Additional.txt').write_text('Additional checked requirement', encoding='utf-8')
         chunks = load_directory(self.documents)
-        self.assertEqual(len(chunks), 5)
-        self.assertEqual({c.source for c in chunks}, {'Кодекс.txt', 'Порядок.txt'})
+        self.assertEqual(len(chunks), 6)
+        self.assertEqual({c.source for c in chunks}, {'Кодекс.txt', 'Порядок.txt', 'Additional.txt'})
         baseline = next(c for c in chunks if c.clause == '7')
         self.assertEqual((baseline.section_number, baseline.section_title, baseline.scope), ('5', 'Project stages', 'Planning'))
         self.assertIn('must match', baseline.text)
@@ -116,8 +116,9 @@ class RagTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             search(self.index, ' ')
 
-    def test_missing_or_empty_required_txt_fails_before_embeddings(self):
+    def test_empty_set_or_empty_txt_fails_before_embeddings(self):
         (self.documents / 'Порядок.txt').unlink()
+        (self.documents / 'Кодекс.txt').unlink()
         with self.assertRaises(ValueError):
             self.index.build(self.documents)
         self.embed.assert_not_called()

@@ -1,11 +1,11 @@
-"""RAG 2: structural units from the two reviewed UTF-8 documents only."""
+"""Structural units from reviewed UTF-8 TXT documents."""
 import os
 import re
+import unicodedata
 from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-DOCUMENTS = ("Кодекс.txt", "Порядок.txt")
 CHUNK_SCHEMA = "rag2-structure-v1"
 MAX_CHUNK = 2200
 NUMBERED = re.compile(r"^(\d+(?:\.\d+)*)[.)]\s+(.+)", re.S)
@@ -13,7 +13,7 @@ NOTE = re.compile(r"^\[(?:Концевая сноска|Сноска) (\d+)\]")
 
 @contextmanager
 def documents_lock(directory):
-    """Preparation and indexing see one complete pair on Windows and Linux."""
+    """Preparation and indexing see one complete set on Windows and Linux."""
     with (Path(directory) / ".rag_documents.lock").open("a+b") as file:
         if file.tell() == 0:
             file.write(b"0")
@@ -71,11 +71,28 @@ def split_text(text, chunk_size=MAX_CHUNK, chunk_overlap=0):
         result.append(text)
     return result
 
-def load_document(path):
-    path = Path(path)
-    if path.name not in DOCUMENTS or path.suffix != ".txt":
-        raise ValueError("RAG 2 использует только Кодекс.txt и Порядок.txt.")
-    text = path.read_text(encoding="utf-8-sig")
+def document_name_key(name):
+    """Validate portable basenames; compare without changing the displayed name."""
+    if (not name or name.startswith(".") or name.endswith((".", " ")) or len(name) > 255
+            or any(ord(char) < 32 or char in '<>:"/\\|?*' for char in name)
+            or name.split(".")[0].upper() in {"CON", "PRN", "AUX", "NUL", *[f"COM{i}" for i in range(1, 10)], *[f"LPT{i}" for i in range(1, 10)]}):
+        raise ValueError("invalid_document_name")
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def txt_paths(directory):
+    paths = sorted((p for p in Path(directory).iterdir() if not p.name.startswith(".") and p.suffix.lower() == ".txt"),
+                   key=lambda p: document_name_key(p.name))
+    seen = set()
+    for path in paths:
+        key = document_name_key(path.name)
+        if key in seen or path.is_symlink() or not path.is_file():
+            raise ValueError("conflicting_or_unsafe_txt")
+        seen.add(key)
+    return paths
+
+
+def chunks_from_text(text, source):
     if not text.strip():
         raise ValueError("Нормативный TXT пуст.")
     headings, units, pending = {}, [], []
@@ -132,22 +149,31 @@ def load_document(path):
             raise ValueError("Слишком длинный контекст нормативного раздела.")
         for part, fragment in enumerate(split_text(body, MAX_CHUNK - len(prefix)), 1):
             if fragment.strip():
-                chunks.append(Chunk(prefix + fragment.strip(), path.name, len(chunks) + 1,
+                chunks.append(Chunk(prefix + fragment.strip(), source, len(chunks) + 1,
                                     section_number, section_title, clause, scope, part, kind))
     if not chunks:
         raise ValueError("В TXT не найдены нормативные фрагменты.")
     return chunks
 
+
+def load_document(path):
+    path = Path(path)
+    document_name_key(path.name)
+    if path.suffix.lower() != ".txt" or path.is_symlink():
+        raise ValueError("Индексируются только проверенные TXT.")
+    return chunks_from_text(path.read_text(encoding="utf-8-sig"), path.name)
+
 def load_directory(directory):
     directory = Path(directory)
     if not directory.is_dir():
-        raise ValueError("Не найдены Кодекс.txt и Порядок.txt.")
+        raise ValueError("Каталог нормативных TXT не найден.")
     with documents_lock(directory):
         if (directory / ".rag_documents.pending").exists():
             raise ValueError("Подготовка TXT не завершена. Повторите scripts/prepare_rag_documents.py.")
+        paths = txt_paths(directory)
+        if not paths:
+            raise ValueError("Не найдены нормативные TXT.")
         chunks = []
-        for name in DOCUMENTS:
-            if not (directory / name).is_file():
-                raise ValueError("Не найдены Кодекс.txt и Порядок.txt.")
-            chunks.extend(load_document(directory / name))
+        for path in paths:
+            chunks.extend(load_document(path))
         return chunks

@@ -16,7 +16,7 @@ def search(index: VectorIndex, query: str, top_k: int = 3) -> list[dict]:
     if collection.metadata.get("embedding_model") != EMBEDDING_MODEL:
         raise ValueError("Модель embeddings изменилась. Перестройте индекс.")
     if collection.metadata.get("chunk_schema") != CHUNK_SCHEMA:
-        raise ValueError("Индекс несовместим с RAG 2. Постройте индекс по двум TXT.")
+        raise ValueError("Индекс несовместим с текущим форматом. Перестройте индекс по проверенным TXT.")
     options = {}
     clause = re.search(r"(?:\bпункт(?:а|е)?\s+|\bп\.\s*)(\d+(?:\.\d+)*)(?![\w.])", query, re.I)
     if clause:

@@ -54,7 +54,7 @@ This is a read-only view of the current export without a new analysis. It may di
 
 ### 3.3. Knowledge base (RAG)
 
-The knowledge base uses two reviewed TXT documents: Кодекс and Порядок. Index status shows availability and chunk count. **Search documents** retrieves original regulatory excerpts for the entered query, including the provision number when identified.
+The knowledge base uses reviewed TXT prepared from DOCX and text-based PDF, as well as already reviewed text documents. Index status shows availability and chunk count. **Search documents** retrieves original regulatory excerpts for the entered query, including the provision number when identified.
 
 **Build index** creates a new version from the prepared TXT files. It becomes active only after success; failure preserves the previous index. Search uses an embeddings API, and building the index is also separately chargeable. Both operations require `full`; do not rebuild unnecessarily. A separate RAG guide describes document updates.
 
@@ -93,3 +93,5 @@ Only the placeholder **Future functionality. Portfolio analytics is under develo
 - **What should I do after an error?** Read the stage and code. Avoid unnecessary paid retries. If history saving fails, copy the answer; a damaged history file is not overwritten. Ask the administrator to check access, API, index or storage.
 
 Data comes from local exports. The system does not calculate the critical path, calendar rescheduling or resource optimisation. Management findings, regulatory justification and letters require human review.
+
+[Preparing documents and updating the RAG knowledge base](https://github.com/YuriK-ml/ai-project-control-agent/blob/main/docs/RAG_UPDATE_GUIDE_EN.md).

@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 def inline(text):
     text = html.escape(text)
+    text = re.sub(r"\[([^\]]+)\]\((https://[^\s)]+)\)", r'<a href="\2">\1</a>', text)
     text = re.sub(r"\*\*(.+?)\*\*", r"<b>\1</b>", text)
     return re.sub(r"`(.+?)`", r"<code>\1</code>", text)
 
