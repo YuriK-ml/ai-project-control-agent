@@ -92,8 +92,8 @@ class JobSafetyTest(unittest.TestCase):
 
     def test_native_selected_section_explanations_ru_en_without_menu_changes(self):
         app=self.app()
-        explanations={"RU":["Настройка и запуск анализа проектов, просмотр результатов", "Графики проектов, архив отчётов и нормативная база RAG", "Поиск по архиву и нормативам, AI-консультации"],
-                      "EN":["Configure and run project analysis; review results.", "Project schedules, report archive, and RAG knowledge base.", "Search archived reports and regulations; AI consultations."]}
+        explanations={"RU":["Создание и сохранение заданий, ручной или автоматический запуск анализа графиков проектов. Формирование управленческих отчётов и рекомендаций.", "Просмотр сохранённых отчётов и графиков проектов, контрольных отклонений и нормативной базы RAG.", "Поиск управленческих проблем в архивных отчётах и положений нормативных документов. AI-консультации по выбранным материалам."],
+                      "EN":["Create and save analysis jobs, run project schedule analysis manually or automatically, and generate management reports and recommendations.", "Review saved reports, project schedules, control deviations, and the RAG knowledge base.", "Search management issues in archived reports and regulatory provisions. AI consultations based on selected materials."]}
         for lang in ("RU","EN"):
             app.selectbox(key="ui_language").set_value(lang).run()
             for index,section in enumerate(("Агент","Дополнительно","Project Intelligence")):

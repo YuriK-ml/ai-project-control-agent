@@ -688,51 +688,54 @@ def main() -> None:
     project_root = Path(__file__).resolve().parent
     load_dotenv(project_root / ".env")
     fixtures = project_root / "data/fixtures/planr"
-    st.set_page_config(page_title="AI Project Control Agent")
-    role = access.current_role()
-    if role is None:
-        st.error(tr("Доступ запрещён: имя авторизованного пользователя не подтверждено сервером."))
-        st.stop()
-        return
-    restore_navigation()
-    st.title("AI Project Control Agent")
-    st.caption(tr("Интеллектуальный контроль исполнения проектов"))
-    st.caption(tr("Версия {version}", version=APP_VERSION))
-    if role == "read_only":
-        st.info(tr("Режим просмотра — изменение данных недоступно"))
-    banner = "project_control_hero_en.png" if language() == "EN" else "project_control_hero.png"
-    st.image(str(project_root / "assets" / banner), width="stretch")
-    navigation, locale = st.columns([5, 3], gap="small", vertical_alignment="center")
-    with navigation:
-        section = st.radio(tr("Раздел"), ("Агент", "Дополнительно", "Project Intelligence"), horizontal=True,
-                           label_visibility="collapsed", key="main_section", on_change=remember_navigation,
-                           format_func={key: tr(key) for key in ("Агент", "Дополнительно", "Project Intelligence")}.__getitem__)
-    with locale:
-        with st.container(horizontal=True, horizontal_alignment="right"):
-            guide_language = "en" if language() == "EN" else "ru"
-            st.link_button(tr("Руководство пользователя"), f"app/static/user_guide_{guide_language}.html")
-            st.selectbox("RU / EN", ("RU", "EN"), key="ui_language", width=100,
-                         label_visibility="collapsed", on_change=update_new_report_language)
-    explanations = {"Агент": "Настройка и запуск анализа проектов, просмотр результатов",
-                    "Дополнительно": "Графики проектов, архив отчётов и нормативная база RAG",
-                    "Project Intelligence": "Поиск по архиву и нормативам, AI-консультации"}
-    st.caption(tr(explanations[section]))
-    if section == "Агент":
-        render_agent_settings(project_root, schedule_options(fixtures))
-        return
-    if section == "Project Intelligence":
-        from ui_intelligence import render_intelligence
-        render_intelligence(project_root)
-        return
-    # Keep every panel mounted, including the schedule table, on tab changes.
-    reports, schedules, knowledge = navigation_tabs("additional", {
-        "reports": "Отчёты", "schedules": "Графики проектов", "knowledge": "База знаний (RAG)"})
-    with reports:
-        render_archive(project_root / "data/analysis_runs")
-    with schedules:
-        render_project_schedules(fixtures)
-    with knowledge:
-        render_knowledge_base(project_root)
+    st.set_page_config(page_title="AI Project Control Agent", layout="wide")
+    # Native fixed-width container shrinks with the viewport; no page-level CSS.
+    with st.container(horizontal=True, horizontal_alignment="center"):
+        with st.container(width=900, gap="small"):
+            role = access.current_role()
+            if role is None:
+                st.error(tr("Доступ запрещён: имя авторизованного пользователя не подтверждено сервером."))
+                st.stop()
+                return
+            restore_navigation()
+            st.title("AI Project Control Agent")
+            st.caption(tr("Интеллектуальный контроль исполнения проектов"))
+            st.caption(tr("Версия {version}", version=APP_VERSION))
+            if role == "read_only":
+                st.info(tr("Режим просмотра — изменение данных недоступно"))
+            banner = "project_control_hero_en.png" if language() == "EN" else "project_control_hero.png"
+            st.image(str(project_root / "assets" / banner), width="stretch")
+            navigation, locale = st.columns([5, 4], gap="small", vertical_alignment="center")
+            with navigation:
+                section = st.radio(tr("Раздел"), ("Агент", "Дополнительно", "Project Intelligence"), horizontal=True,
+                                   label_visibility="collapsed", key="main_section", on_change=remember_navigation,
+                                   format_func={key: tr(key) for key in ("Агент", "Дополнительно", "Project Intelligence")}.__getitem__)
+            with locale:
+                with st.container(horizontal=True, horizontal_alignment="right"):
+                    guide_language = "en" if language() == "EN" else "ru"
+                    st.link_button(tr("Руководство пользователя"), f"app/static/user_guide_{guide_language}.html")
+                    st.selectbox("RU / EN", ("RU", "EN"), key="ui_language", width=80,
+                                 label_visibility="collapsed", on_change=update_new_report_language)
+            explanations = {"Агент": "Создание и сохранение заданий, ручной или автоматический запуск анализа графиков проектов. Формирование управленческих отчётов и рекомендаций.",
+                            "Дополнительно": "Просмотр сохранённых отчётов и графиков проектов, контрольных отклонений и нормативной базы RAG.",
+                            "Project Intelligence": "Поиск управленческих проблем в архивных отчётах и положений нормативных документов. AI-консультации по выбранным материалам."}
+            st.caption(tr(explanations[section]))
+            if section == "Агент":
+                render_agent_settings(project_root, schedule_options(fixtures))
+                return
+            if section == "Project Intelligence":
+                from ui_intelligence import render_intelligence
+                render_intelligence(project_root)
+                return
+            # Keep every panel mounted, including the schedule table, on tab changes.
+            reports, schedules, knowledge = navigation_tabs("additional", {
+                "reports": "Отчёты", "schedules": "Графики проектов", "knowledge": "База знаний (RAG)"})
+            with reports:
+                render_archive(project_root / "data/analysis_runs")
+            with schedules:
+                render_project_schedules(fixtures)
+            with knowledge:
+                render_knowledge_base(project_root)
 
 
 if __name__ == "__main__":

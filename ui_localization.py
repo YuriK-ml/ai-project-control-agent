@@ -8,9 +8,9 @@ EN = {
     "Удалить": "Delete",
     "Удалить задание „{name}“? Сохранённые отчёты останутся в архиве": 'Delete job “{name}”? Saved reports will remain in the archive',
     "Задание изменено. Перед запуском сохраните изменения": "The job has changed. Save changes before running it",
-    "Настройка и запуск анализа проектов, просмотр результатов": "Configure and run project analysis; review results.",
-    "Графики проектов, архив отчётов и нормативная база RAG": "Project schedules, report archive, and RAG knowledge base.",
-    "Поиск по архиву и нормативам, AI-консультации": "Search archived reports and regulations; AI consultations.",
+    "Создание и сохранение заданий, ручной или автоматический запуск анализа графиков проектов. Формирование управленческих отчётов и рекомендаций.": "Create and save analysis jobs, run project schedule analysis manually or automatically, and generate management reports and recommendations.",
+    "Просмотр сохранённых отчётов и графиков проектов, контрольных отклонений и нормативной базы RAG.": "Review saved reports, project schedules, control deviations, and the RAG knowledge base.",
+    "Поиск управленческих проблем в архивных отчётах и положений нормативных документов. AI-консультации по выбранным материалам.": "Search management issues in archived reports and regulatory provisions. AI consultations based on selected materials.",
     "Материал {number}: {size} символов, максимум {limit}. Исключите его из выбора; автоматическая обрезка не выполняется.":
         "Material {number}: {size} characters, maximum {limit}. Deselect it; automatic truncation is not performed.",
     "Выбрано материалов: {count} из {limit}; объём с метаданными: {size} из {total} символов. Снимите часть отметок.":
