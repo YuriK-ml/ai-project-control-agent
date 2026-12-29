@@ -8,6 +8,8 @@ Open https://aiprjctrl.korobkovhub.ru/ and enter the credentials provided to you
 
 RU/EN changes interface labels, not schedules, saved reports or answers. The main sections are **Agent → Additional → Project Intelligence**. **User Guide** beside RU/EN opens this guide in a new tab without resetting the application. The guide page includes a **Download PDF** link.
 
+A short explanation of the selected section appears below the main menu. The current menu component does not support individual hover tooltips for its options.
+
 ## 2. Agent
 
 ### 2.1. Job selection and parameters
@@ -22,7 +24,7 @@ Under **Job parameters**, enter the following in order:
 4. An optional **Analysis request** specifying management priorities. Leave it blank for standard analysis.
 5. **Enabled** if scheduled control is required. A new job is initially disabled.
 
-Click **Create job** or **Save job**. Saving does not run analysis. **Delete job** removes settings, not previous reports.
+Click **Create job** or **Save job**. Saving does not run analysis. Changing any saved job parameter disables **Run now** until changes are saved. Unsaved fields of the selected job survive navigation within the current session without automatically changing stored settings; preservation after F5 is not guaranteed. **Delete job** first requests confirmation with the job name: **Cancel** keeps the job; **Delete** removes its settings and schedule. Saved reports and letters remain.
 
 ### 2.2. RAG, execution and status
 
@@ -64,6 +66,8 @@ Enter the search query in the multiline field to edit or copy long text. The dra
 
 ### 4.1. Search and AI consultations
 
+The independent unit of archive search and selection is a **management issue (Issue)** from a saved report, rather than the whole report. An Issue contains related task references, confirmed facts, management assessment, priority rationale, uncertainty and the recommended action. Open the full report to review all fields. Issues selected with checkboxes are used as materials for the AI consultation within the context limits.
+
 1. Choose **Information sources**: **All sources**, **Corporate regulatory documents** or **Project report archive**. Documents contain regulatory provisions; the archive contains historical AI assessments, not independently verified facts.
 2. Enter a **Search query** specifying what to find. For regulations, select **Number of regulatory excerpts**: 3, 5 or 10; the default is 5.
 3. Click **Search sources**. This searches without generating an AI answer. Archive search is available to `read_only`; regulatory search may use a paid embeddings API and requires `full`.
@@ -73,7 +77,7 @@ Enter the search query in the multiline field to edit or copy long text. The dra
 7. Click **Generate AI answer**. It is disabled without selection, with an empty AI question or without permission. There is no hidden repeat search: only selected materials and the AI question are used.
 8. Read the answer below. **Sources used** expand separately: reference numbers match verified IDs, and text comes from the saved original excerpt.
 
-Changing the search query, sources or excerpt count makes the earlier selection stale: search again. Editing the AI question does not. Context allows up to 10 materials, 2,400 characters each and 24,000 including metadata. If exceeded, deselect materials; an oversized material must be excluded. There is no silent truncation.
+Changing the search query, sources or excerpt count makes the earlier selection stale: search again. Editing the AI question does not. Context allows up to 10 materials, 4,000 characters each and 24,000 including metadata. If exceeded, the actual material size or total size is shown. Deselect materials; an oversized material must be excluded. There is no silent truncation.
 
 **AI consultations: X of 10 used** is the current-session limit on generative attempts, separate from Agent Loop runs. Started requests that fail count; preparation errors do not. Regulatory search has a separate limit of 10 attempts per session. Opening history does not consume these limits.
 

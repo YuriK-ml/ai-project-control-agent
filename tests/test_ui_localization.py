@@ -109,6 +109,7 @@ class AgentLocalizationTest(unittest.TestCase):
             run.assert_called_once_with(self.root, job_id=job_id)
         app.button(key="agent_job_save").click().run(timeout=20)
         app.button(key="agent_job_delete").click().run(timeout=20)
+        app.button(key="agent_job_delete_confirm").click().run(timeout=20)
         self.assertFalse(app.exception, app.exception)
         self.assertIsNone(app.selectbox(key="agent_job_select").value)
         self.api.assert_not_called()

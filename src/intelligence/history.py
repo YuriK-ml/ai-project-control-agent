@@ -60,7 +60,7 @@ def _consultation(record):
     for item in evidence:
         if not isinstance(item, dict) or not {"id", "kind", "source", "text"} <= set(item) or set(item) - allowed:
             raise ValueError("Invalid evidence fields")
-        for key, maximum in (("id", 100), ("source", 500), ("text", 2400)):
+        for key, maximum in (("id", 100), ("source", 500), ("text", 4000)):
             _string(item[key], maximum)
         if item["kind"] not in ("regulation", "archive") or item["id"] in by_id:
             raise ValueError("Invalid evidence identity")

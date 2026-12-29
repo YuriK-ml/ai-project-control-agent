@@ -10,7 +10,7 @@ from ui_localization import language, tr, display_time
 from ui_navigation import navigation_tabs
 from src.intelligence.archive import (archive_rows, search_archive, select_rows, summarize,
                                       archive_page, group_archive_matches)
-from src.intelligence.assistant import (MAX_SESSION_REQUESTS, answer, bounded_evidence,
+from src.intelligence.assistant import (MAX_SESSION_REQUESTS, MAX_MATERIAL, MAX_MATERIALS, MAX_CONTEXT, answer, bounded_evidence,
                                         retrieve_regulations, ConsultationError, selected_evidence)
 from src.intelligence.history import load_history, remember_search, remember_consultation
 
@@ -440,7 +440,12 @@ def _knowledge(root, rows):
                 st.warning(tr("Ответ получен, но историю сохранить не удалось. Скопируйте ответ и проверьте хранилище."))
         except Exception as error:
             if isinstance(error, ConsultationError) and error.reason_code == "context_limit":
-                st.warning(tr("Выбранные материалы превышают лимит AI-контекста: не более 10 материалов, 2400 символов в каждом и 24 000 символов вместе с метаданными. Снимите часть отметок; длинный материал потребуется исключить."))
+                if error.material_size is not None:
+                    st.warning(tr("Материал {number}: {size} символов, максимум {limit}. Исключите его из выбора; автоматическая обрезка не выполняется.",
+                                  number=error.material_index, size=error.material_size, limit=MAX_MATERIAL))
+                else:
+                    st.warning(tr("Выбрано материалов: {count} из {limit}; объём с метаданными: {size} из {total} символов. Снимите часть отметок.",
+                                  count=len(chosen), limit=MAX_MATERIALS, size=error.context_size, total=MAX_CONTEXT))
             else:
                 _diagnose(error, stage)
     active = st.session_state.get("intelligence_active_answer")

@@ -7,6 +7,8 @@ from src.agent.analyzer import MODEL
 
 
 MAX_CONTEXT = 24000
+MAX_MATERIAL = 4000
+MAX_MATERIALS = 10
 MAX_REQUEST = 2000
 MAX_SESSION_REQUESTS = 10
 
@@ -14,9 +16,10 @@ MAX_SESSION_REQUESTS = 10
 class ConsultationError(ValueError):
     """Only fixed diagnostic codes; never includes evidence or provider messages."""
 
-    def __init__(self, stage, reason_code):
+    def __init__(self, stage, reason_code, *, material_index=None, material_size=None, context_size=None):
         super().__init__(reason_code)
         self.stage, self.reason_code = stage, reason_code
+        self.material_index, self.material_size, self.context_size = material_index, material_size, context_size
 
 
 def _fail(stage, code):
@@ -39,13 +42,8 @@ def retrieve_regulations(root, query, top_k=5):
 
 
 def bounded_evidence(evidence):
-    result = []
-    for entry in evidence[:10]:
-        candidate = {**entry, "text": entry["text"][:2400], "id": str(len(result) + 1)}
-        if len(json.dumps(result + [candidate], ensure_ascii=False)) > MAX_CONTEXT:
-            break
-        result.append(candidate)
-    return result
+    """Compatibility entry point; selections are never silently truncated."""
+    return selected_evidence(evidence)
 
 
 def selected_evidence(evidence):
@@ -53,9 +51,12 @@ def selected_evidence(evidence):
     if not evidence:
         _fail("preparation", "no_evidence")
     prepared = [{**entry, "id": str(index + 1)} for index, entry in enumerate(evidence)]
-    if (len(prepared) > 10 or any(len(entry["text"]) > 2400 for entry in prepared)
-            or len(json.dumps(prepared, ensure_ascii=False)) > MAX_CONTEXT):
-        _fail("preparation", "context_limit")
+    for index, entry in enumerate(prepared, 1):
+        if len(entry["text"]) > MAX_MATERIAL:
+            raise ConsultationError("preparation", "context_limit", material_index=index, material_size=len(entry["text"]))
+    size = len(json.dumps(prepared, ensure_ascii=False))
+    if len(prepared) > MAX_MATERIALS or size > MAX_CONTEXT:
+        raise ConsultationError("preparation", "context_limit", context_size=size)
     return prepared
 
 

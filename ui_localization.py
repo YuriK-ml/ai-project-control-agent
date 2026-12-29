@@ -5,6 +5,16 @@ from streamlit.runtime.scriptrunner import get_script_run_ctx
 
 
 EN = {
+    "Удалить": "Delete",
+    "Удалить задание „{name}“? Сохранённые отчёты останутся в архиве": 'Delete job “{name}”? Saved reports will remain in the archive',
+    "Задание изменено. Перед запуском сохраните изменения": "The job has changed. Save changes before running it",
+    "Настройка и запуск анализа проектов, просмотр результатов": "Configure and run project analysis; review results.",
+    "Графики проектов, архив отчётов и нормативная база RAG": "Project schedules, report archive, and RAG knowledge base.",
+    "Поиск по архиву и нормативам, AI-консультации": "Search archived reports and regulations; AI consultations.",
+    "Материал {number}: {size} символов, максимум {limit}. Исключите его из выбора; автоматическая обрезка не выполняется.":
+        "Material {number}: {size} characters, maximum {limit}. Deselect it; automatic truncation is not performed.",
+    "Выбрано материалов: {count} из {limit}; объём с метаданными: {size} из {total} символов. Снимите часть отметок.":
+        "Selected materials: {count} of {limit}; size including metadata: {size} of {total} characters. Deselect some materials.",
     "История нормативного поиска": "Regulatory search history",
     "Фрагментов: {count}": "Excerpts: {count}",
     "Версия {version}": "Version {version}",
@@ -41,8 +51,6 @@ EN = {
     "Факты": "Facts", "Управленческая оценка": "Management assessment",
     "Выбрано материалов: {count}": "Selected materials: {count}",
     "Сформировать AI-ответ": "Generate AI answer",
-    "Выбранные материалы превышают лимит AI-контекста: не более 10 материалов, 2400 символов в каждом и 24 000 символов вместе с метаданными. Снимите часть отметок; длинный материал потребуется исключить.":
-        "Selected materials exceed the AI context limit: up to 10 materials, 2,400 characters each and 24,000 characters including metadata. Deselect some materials; an oversized material must be excluded.",
     "Найти в источниках": "Search sources", "Найденные фрагменты": "Retrieved excerpts",
     "Ищу информацию…": "Searching for information…",
     "Поиск по документам может использовать платный embeddings API; до 10 попыток за сеанс. Лимит AI-консультаций относится только к генеративным ответам.":

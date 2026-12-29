@@ -99,7 +99,10 @@ class IntelligenceTest(unittest.TestCase):
                 answer("q", evidence)
 
     def test_limits_missing_index_and_existing_search_reuse(self):
-        entries = bounded_evidence([{"kind": "regulation", "source": "s", "text": "x" * 5000}] * 30)
+        entries = bounded_evidence([{"kind": "regulation", "source": "s", "text": "x" * 4000}] * 5)
+        self.assertTrue(all(len(e["text"]) == 4000 for e in entries))
+        with self.assertRaises(ConsultationError):
+            bounded_evidence([{"kind": "regulation", "source": "s", "text": "x" * 5000}] * 30)
         self.assertLessEqual(len(json.dumps(entries, ensure_ascii=False)), MAX_CONTEXT)
         with patch("src.rag.index.VectorIndex") as index:
             with self.assertRaises(ValueError):
@@ -359,7 +362,7 @@ class IntelligenceTest(unittest.TestCase):
 
     def test_context_limit_refuses_without_truncation_or_api(self):
         for evidence in ([{"kind": "regulation", "source": "s", "text": "x"}] * 11,
-                         [{"kind": "regulation", "source": "s", "text": "x" * 2401}],
+                         [{"kind": "regulation", "source": "s", "text": "x" * 4001}],
                          [{"kind": "regulation", "source": "s" * 1000, "text": "x" * 2300}] * 10):
             with patch("openai.OpenAI") as api:
                 callback = MagicMock()
@@ -405,7 +408,7 @@ class IntelligenceTest(unittest.TestCase):
             rag.assert_called_once()
 
     def test_ui_long_issue_is_complete_but_not_silently_truncated_for_ai(self):
-        fact = "matched " + "x" * 3000
+        fact = "matched " + "x" * 4000
         rows = [dict(project_key=("planr", "v1"), name="Project", run_id="run1", analysis_date="2026-01-01",
                      issues=[{**issue(), "facts": [fact]}])]
         with patch("ui_access.current_role", return_value="full"), patch.object(ui, "archive_rows", return_value=(rows, 0)), patch.object(ui, "answer") as model:
