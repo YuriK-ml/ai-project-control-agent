@@ -1,5 +1,7 @@
 # AI Project Control Agent — User Guide
 
+**Version 1.0.0 — first release for pilot operation.**
+
 ## 1. General information
 
 AI Project Control Agent supports project execution control: it analyses schedules, dependencies and deviations and produces management findings. People make decisions; the agent does not modify the source PMIS.
@@ -70,7 +72,7 @@ The independent unit of archive search and selection is a **management issue (Is
 
 1. Choose **Information sources**: **All sources**, **Corporate regulatory documents** or **Project report archive**. Documents contain regulatory provisions; the archive contains historical AI assessments, not independently verified facts.
 2. Enter a **Search query** specifying what to find. For regulations, select **Number of regulatory excerpts**: 3, 5, 10 or 15; the default is 10. **Hybrid regulatory search** is enabled by default, combining meaning and keywords. Turn it off for standard semantic search. This affects only regulations in Project Intelligence.
-3. Click **Search sources**. This searches without generating an AI answer. Archive search is available to `read_only`; regulatory search may use a paid embeddings API and requires `full`.
+3. Click **Search sources**. Each click clears the current **Question for AI** and suggested draft, including repeated searches; the search query, settings and saved consultations remain. This searches without generating an AI answer. Archive search is available to `read_only`; regulatory search may use a paid embeddings API and requires `full`.
 4. Review original excerpts. Archive results are grouped by project → dated analysis → issues, with 20 per page. **Sort order** offers newest analysis date first or relevance. The report ID is in a tooltip; **Open saved report** opens the complete result.
 5. Check **Include in AI context** only for the materials needed. Expanding details is independent; selections survive page and section changes.
 6. Enter a **Question for AI** describing what to explain from the selected materials. It is not filled automatically and can be edited independently without clearing selection. **Suggest a question from selected materials** previews a template-based draft using the topic and selected material types, without an LLM call. **Replace with suggested question** explicitly copies the draft into the field; you can then edit it.

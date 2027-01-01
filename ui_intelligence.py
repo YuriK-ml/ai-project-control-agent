@@ -223,6 +223,15 @@ def _remember_ai_question():
     st.session_state.pop("intelligence_active_answer", None)
 
 
+def _begin_source_search():
+    # A button callback runs before rendering, including on cached/repeated searches.
+    # Keep search settings, selected sources and saved consultation history intact.
+    st.session_state["intelligence_saved_ai_question"] = ""
+    st.session_state["intelligence_ai_question"] = ""
+    st.session_state.pop("intelligence_question_suggestion", None)
+    st.session_state.pop("intelligence_active_answer", None)
+
+
 def _restore_question(question):
     st.session_state.pop("intelligence_active_answer", None)
     if question != st.session_state.get("intelligence_saved_question", ""):
@@ -431,6 +440,7 @@ def _knowledge(root, rows):
     if scope != "archive" and not access.can_modify():
         st.caption(tr("В режиме просмотра доступен поиск только в архиве отчётов."))
     if st.button(tr("Найти в источниках"), key="intelligence_local_search",
+                 on_click=_begin_source_search,
                  disabled=not question.strip() or (scope != "archive" and not access.can_modify()),
                  help=tr("Поиск по документам может использовать платный embeddings API; до 10 попыток за сеанс. Лимит AI-консультаций относится только к генеративным ответам.")):
         _remember_recent(question)

@@ -18,6 +18,7 @@ EN = {
     "История нормативного поиска": "Regulatory search history",
     "Фрагментов: {count}": "Excerpts: {count}",
     "Версия {version}": "Version {version}",
+    "Первая версия для пилотной эксплуатации": "First release for pilot operation",
     "Руководство пользователя": "User Guide", "История": "History", "Поисковые запросы": "Search queries",
     "AI-консультации": "AI consultations", "Открыть": "Open", "Сохранённая консультация": "Saved consultation",
     "История доступна только текущему Basic Auth-логину. При общих реквизитах она общая для использующих их людей.":

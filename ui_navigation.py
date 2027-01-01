@@ -5,7 +5,8 @@ import streamlit as st
 from ui_localization import tr
 
 
-APP_VERSION = "0.1.0"
+APP_VERSION = "1.0.0"
+APP_RELEASE_STATUS = "Первая версия для пилотной эксплуатации"
 SECTIONS = {"agent": "Агент", "additional": "Дополнительно", "intelligence": "Project Intelligence"}
 
 

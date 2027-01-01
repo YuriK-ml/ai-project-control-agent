@@ -20,7 +20,7 @@ from src.mail.actions import load_actions, record_decision, approve_and_send, is
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
 from ui_localization import tr, language, regulatory_result_title, display_time as format_moscow_time
-from ui_navigation import APP_VERSION, restore_navigation, remember_navigation, navigation_tabs, select_reports
+from ui_navigation import APP_VERSION, APP_RELEASE_STATUS, restore_navigation, remember_navigation, navigation_tabs, select_reports
 from ui_rag_history import (bind_rag_state, remember_rag_query, remember_rag_top_k,
                             record_rag_search, render_rag_history)
 
@@ -698,7 +698,7 @@ def main() -> None:
             restore_navigation()
             st.title("AI Project Control Agent")
             st.caption(tr("Интеллектуальный контроль исполнения проектов"))
-            st.caption(tr("Версия {version}", version=APP_VERSION))
+            st.caption(tr("Версия {version}", version=APP_VERSION), help=tr(APP_RELEASE_STATUS))
             if role == "read_only":
                 st.info(tr("Режим просмотра — изменение данных недоступно"))
             banner = "project_control_hero_en.png" if language() == "EN" else "project_control_hero.png"
