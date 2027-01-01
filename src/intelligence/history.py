@@ -37,7 +37,7 @@ def _search(record):
         raise ValueError("Invalid search record")
     _string(record["query"])
     _timestamp(record["used_at"])
-    if record["scope"] not in ("both", "regulations", "archive") or type(record["top_k"]) is not int or record["top_k"] not in (3, 5, 10):
+    if record["scope"] not in ("both", "regulations", "archive") or type(record["top_k"]) is not int or record["top_k"] not in (3, 5, 10, 15):
         raise ValueError("Invalid search settings")
 
 

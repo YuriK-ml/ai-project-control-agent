@@ -30,6 +30,26 @@ EN = {
         "The answer is ready, but history could not be saved. Copy the answer and check storage.",
     "Project Intelligence": "Project Intelligence", "Поисковый запрос": "Search query",
     "Вопрос к AI": "Question for AI",
+    "Гибридный поиск по нормативной базе": "Hybrid regulatory search",
+    "Ищет по смыслу и ключевым словам. Результаты объединяются в один список. Отключите для обычного семантического поиска":
+        "Searches by meaning and keywords, combining results into one list. Turn off for standard semantic search",
+    "AI ответит на этот вопрос, используя только отмеченные вами материалы. Перед отправкой вопрос можно изменить":
+        "AI will answer this question using only the materials you selected. You can edit the question before submitting it",
+    "Предложить вопрос по выбранным материалам": "Suggest a question from selected materials",
+    "Предложенный вопрос": "Suggested question",
+    "Заменить вопрос предложенным": "Replace with suggested question",
+    "Закрыть просмотр": "Close preview",
+    "Тема и цель: {query}": "Topic and objective: {query}",
+    "Сопоставь только отмеченные управленческие проблемы из архивных отчётов с отмеченными нормативными требованиями. Отделяй подтверждённые сведения от предположений и предложи обоснованные действия.":
+        "Compare only the selected management issues from archived reports with the selected regulatory requirements. Distinguish supported information from assumptions and suggest justified actions.",
+    "Объясни требования только отмеченных нормативных материалов применительно к теме вопроса и укажи предусмотренные ими действия.":
+        "Explain the requirements in only the selected regulatory materials as they relate to the question, and identify the actions they prescribe.",
+    "Проанализируй только отмеченные управленческие проблемы из архивных отчётов, сопоставь изложенные факты и оценки и предложи обоснованные действия. Не считай архивные AI-оценки независимо подтверждёнными фактами.":
+        "Analyze only the selected management issues from archived reports, compare the stated facts and assessments, and suggest justified actions. Do not treat archived AI assessments as independently verified facts.",
+    "Не придумывай факты, причины задержек или отсутствующие документы. Если выбранных материалов недостаточно, явно укажи ограничения.":
+        "Do not invent facts, causes of delays, or missing documents. If the selected materials are insufficient, state the limitations explicitly.",
+    "Предложенный вопрос: {size} символов, максимум {limit}. Сократите поисковый запрос или задайте вопрос вручную.":
+        "Suggested question: {size} characters, maximum {limit}. Shorten the search query or enter a question manually.",
     "Нормативный пункт: {clause}": "Provision: {clause}",
     "Индекс несовместим с текущим форматом. Перестройте индекс по проверенным TXT.": "Index incompatible with the current format. Rebuild it from reviewed TXT files.",
     "Индексация не выполнена. Проверьте TXT, зависимости и доступ к OpenAI.": "Indexing failed. Check the TXT files, dependencies and OpenAI access.",

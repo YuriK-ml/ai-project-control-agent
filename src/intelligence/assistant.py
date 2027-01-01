@@ -26,19 +26,24 @@ def _fail(stage, code):
     raise ConsultationError(stage, code)
 
 
-def retrieve_regulations(root, query, top_k=5):
+def retrieve_regulations(root, query, top_k=5, *, hybrid=False):
     from src.rag.index import VectorIndex
     from src.rag.search import search
 
     # Do not instantiate Chroma when there is no active index.
     directory = root / "data/chroma_db"
-    if top_k not in (3, 5, 10):
+    if type(top_k) is not int or top_k not in (3, 5, 10, 15):
         raise ValueError("Invalid retrieval count")
     if not (directory / "active.json").is_file():
         raise ValueError("Knowledge base unavailable")
+    if hybrid:
+        from src.rag.hybrid import search_hybrid
+        retrieval = search_hybrid
+    else:
+        retrieval = search
     return [{"kind": "regulation", "source": f["source"], "text": f["text"],
              **{key: f[key] for key in ("clause", "section_number", "section_title", "scope", "chunk", "part") if key in f}}
-            for f in search(VectorIndex(directory), query, top_k=top_k)]
+            for f in retrieval(VectorIndex(directory), query, top_k=top_k)]
 
 
 def bounded_evidence(evidence):

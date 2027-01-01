@@ -11,7 +11,7 @@ from ui_navigation import navigation_tabs
 from src.intelligence.archive import (archive_rows, search_archive, select_rows, summarize,
                                       archive_page, group_archive_matches)
 from src.intelligence.assistant import (MAX_SESSION_REQUESTS, MAX_MATERIAL, MAX_MATERIALS, MAX_CONTEXT, answer, bounded_evidence,
-                                        retrieve_regulations, ConsultationError, selected_evidence)
+                                        MAX_REQUEST, retrieve_regulations, ConsultationError, selected_evidence)
 from src.intelligence.history import load_history, remember_search, remember_consultation
 
 
@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 MAX_SESSION_SEARCHES = 10
 
 
-def _search_key(root, question, scope, top_k=5):
+def _search_key(root, question, scope, top_k=10, hybrid=True):
     """The active collection changes on rebuild; archive edits invalidate the cache."""
     manifest = root / "data/chroma_db/active.json"
     index = manifest.read_bytes() if scope != "archive" and manifest.is_file() else None
@@ -27,13 +27,14 @@ def _search_key(root, question, scope, top_k=5):
     if scope != "regulations":
         archive = tuple(sorted((p.name, p.stat().st_mtime_ns, p.stat().st_size)
                                for p in (root / "data/analysis_runs").glob("*.json")))
-    return str(root.resolve()), question, scope, top_k if scope != "archive" else None, index, archive
+    return (str(root.resolve()), question, scope, top_k if scope != "archive" else None,
+            hybrid if scope != "archive" else None, index, archive)
 
 
-def _find_sources(root, rows, question, scope, top_k=5):
+def _find_sources(root, rows, question, scope, top_k=10, hybrid=True):
     if not question.strip() or scope not in ("both", "archive", "regulations"):
         raise ConsultationError("preparation", "invalid_request")
-    key = _search_key(root, question, scope, top_k)
+    key = _search_key(root, question, scope, top_k, hybrid)
     cached = st.session_state.get("intelligence_search_results")
     if cached and cached["key"] == key:
         return cached["evidence"]
@@ -45,7 +46,7 @@ def _find_sources(root, rows, question, scope, top_k=5):
             raise ConsultationError("rag", "embedding_session_limit")
         st.session_state["intelligence_embedding_searches"] = used + 1
         try:
-            evidence.extend(retrieve_regulations(root, question, top_k=top_k))
+            evidence.extend(retrieve_regulations(root, question, top_k=top_k, hybrid=hybrid))
         except Exception:
             raise ConsultationError("rag", "search_failed") from None
     if scope != "regulations":
@@ -62,7 +63,7 @@ def _invalidate_sources():
     # Streamlit has already queued callbacks for every changed widget in a batch.
     # Never delete their keys here: a later checkbox callback may still need them.
     for key in ("intelligence_search_results", "intelligence_selected_materials",
-                "intelligence_saved_page", "intelligence_active_answer"):
+                "intelligence_saved_page", "intelligence_active_answer", "intelligence_question_suggestion"):
         st.session_state.pop(key, None)
     st.session_state["intelligence_selection_generation"] = st.session_state.get("intelligence_selection_generation", 0) + 1
     st.session_state["intelligence_reset_material_widgets"] = True
@@ -86,6 +87,7 @@ def _select_material(position, key, generation):
             or not position.isdigit() or int(position) >= len(cached["evidence"])):
         return
     st.session_state.pop("intelligence_active_answer", None)
+    st.session_state.pop("intelligence_question_suggestion", None)
     selected = set(st.session_state.get("intelligence_selected_materials", set()))
     if st.session_state[key]:
         selected.add(position)
@@ -234,6 +236,41 @@ def _remember_top_k():
     st.session_state["intelligence_saved_top_k"] = st.session_state["intelligence_top_k"]
 
 
+def _remember_hybrid():
+    _invalidate_sources()
+    st.session_state["intelligence_saved_hybrid"] = st.session_state["intelligence_hybrid"]
+
+
+def _suggest_question(query, chosen):
+    kinds = {entry["kind"] for entry in chosen}
+    if kinds == {"archive", "regulation"}:
+        task = "Сопоставь только отмеченные управленческие проблемы из архивных отчётов с отмеченными нормативными требованиями. Отделяй подтверждённые сведения от предположений и предложи обоснованные действия."
+    elif kinds == {"regulation"}:
+        task = "Объясни требования только отмеченных нормативных материалов применительно к теме вопроса и укажи предусмотренные ими действия."
+    elif kinds == {"archive"}:
+        task = "Проанализируй только отмеченные управленческие проблемы из архивных отчётов, сопоставь изложенные факты и оценки и предложи обоснованные действия. Не считай архивные AI-оценки независимо подтверждёнными фактами."
+    else:
+        return ""
+    return tr("Тема и цель: {query}", query=query) + "\n\n" + tr(task) + "\n" + tr(
+        "Не придумывай факты, причины задержек или отсутствующие документы. Если выбранных материалов недостаточно, явно укажи ограничения.")
+
+
+def _apply_suggested_question(root):
+    suggestion = st.session_state.get("intelligence_question_suggestion")
+    cached = st.session_state.get("intelligence_search_results")
+    key = _search_key(root, st.session_state.get("intelligence_question", ""),
+                      st.session_state.get("intelligence_scope", "both"),
+                      st.session_state.get("intelligence_top_k", st.session_state.get("intelligence_saved_top_k", 10)),
+                      st.session_state.get("intelligence_hybrid", st.session_state.get("intelligence_saved_hybrid", True)))
+    if (suggestion and cached and key == cached["key"] == suggestion["key"]
+            and suggestion["selected"] == st.session_state.get("intelligence_selected_materials", set())
+            and 0 < len(suggestion["text"]) <= MAX_REQUEST):
+        st.session_state["intelligence_saved_ai_question"] = suggestion["text"]
+        st.session_state["intelligence_ai_question"] = suggestion["text"]
+        st.session_state.pop("intelligence_active_answer", None)
+    st.session_state.pop("intelligence_question_suggestion", None)
+
+
 def _remember_recent(question):
     if question.strip():
         previous = st.session_state.get("intelligence_recent_questions", [])
@@ -287,7 +324,7 @@ def _record_consultation(root, message):
 def _open_search(record):
     changed = (st.session_state.get("intelligence_saved_question", ""),
                st.session_state.get("intelligence_saved_scope", "both"),
-               st.session_state.get("intelligence_saved_top_k", 5)) != (record["query"], record["scope"], record["top_k"])
+               st.session_state.get("intelligence_saved_top_k", 10)) != (record["query"], record["scope"], record["top_k"])
     if changed:
         _invalidate_sources()
     st.session_state.pop("intelligence_active_answer", None)
@@ -298,6 +335,10 @@ def _open_search(record):
 
 def _open_consultation(record):
     st.session_state["intelligence_opened_consultation"] = record
+
+
+def _close_consultation():
+    st.session_state.pop("intelligence_opened_consultation", None)
 
 
 def _counter():
@@ -340,6 +381,7 @@ def _show_consultation_history(active):
             opened = st.session_state.get("intelligence_opened_consultation")
             if opened:
                 st.caption(tr("Сохранённая консультация") + " · " + display_time(opened["answered_at"]))
+                st.button(tr("Закрыть просмотр"), key="intelligence_close_consultation", on_click=_close_consultation)
                 st.text(opened["question"])
                 st.caption(tr("Поисковый запрос") + ": " + opened["search_query"])
                 _show_answer(opened["result"], opened["evidence"])
@@ -378,10 +420,14 @@ def _knowledge(root, rows):
     st.caption(tr("Ответы формируются на основе корпоративных документов и сохранённых отчётов с указанием источников"))
     st.session_state.setdefault("intelligence_question", st.session_state.get("intelligence_saved_question", ""))
     question = st.text_area(tr("Поисковый запрос"), max_chars=2000, key="intelligence_question", on_change=_remember_question)
-    top_k = st.session_state.get("intelligence_saved_top_k", 5)
+    top_k = st.session_state.get("intelligence_saved_top_k", 10)
+    hybrid = st.session_state.get("intelligence_saved_hybrid", True)
     if scope != "archive":
         st.session_state.setdefault("intelligence_top_k", top_k)
-        top_k = st.selectbox(tr("Число нормативных фрагментов"), (3, 5, 10), key="intelligence_top_k", on_change=_remember_top_k)
+        top_k = st.selectbox(tr("Число нормативных фрагментов"), (3, 5, 10, 15), key="intelligence_top_k", on_change=_remember_top_k)
+        st.session_state.setdefault("intelligence_hybrid", hybrid)
+        hybrid = st.checkbox(tr("Гибридный поиск по нормативной базе"), key="intelligence_hybrid", on_change=_remember_hybrid,
+                             help=tr("Ищет по смыслу и ключевым словам. Результаты объединяются в один список. Отключите для обычного семантического поиска"))
     if scope != "archive" and not access.can_modify():
         st.caption(tr("В режиме просмотра доступен поиск только в архиве отчётов."))
     if st.button(tr("Найти в источниках"), key="intelligence_local_search",
@@ -390,21 +436,18 @@ def _knowledge(root, rows):
         _remember_recent(question)
         try:
             with st.spinner(tr("Ищу информацию…")):
-                _find_sources(root, rows, question, scope, top_k)
+                _find_sources(root, rows, question, scope, top_k, hybrid)
             try:
                 _record_search(root, question, scope, top_k)
             except (OSError, ValueError, RuntimeError):
                 st.warning(tr("Поиск выполнен, но историю сохранить не удалось. Проверьте доступность хранилища."))
-            if not st.session_state.get("intelligence_saved_ai_question", "").strip():
-                st.session_state["intelligence_saved_ai_question"] = question
-                st.session_state["intelligence_ai_question"] = question
         except Exception as error:
             _diagnose(error, "preparation")
     cached = st.session_state.get("intelligence_search_results")
     current = False
     if cached:
         try:
-            current = cached["key"] == _search_key(root, question, scope, top_k)
+            current = cached["key"] == _search_key(root, question, scope, top_k, hybrid)
         except OSError as error:
             _diagnose(error, "preparation")
     chosen = []
@@ -416,14 +459,28 @@ def _knowledge(root, rows):
                   for index, match in enumerate(cached["evidence"]) if str(index) in selected]
     st.caption(tr("Выбрано материалов: {count}", count=len(chosen)))
     st.session_state.setdefault("intelligence_ai_question", st.session_state.get("intelligence_saved_ai_question", ""))
-    ai_question = st.text_area(tr("Вопрос к AI"), max_chars=2000, key="intelligence_ai_question", on_change=_remember_ai_question)
+    ai_question = st.text_area(tr("Вопрос к AI"), max_chars=MAX_REQUEST, key="intelligence_ai_question", on_change=_remember_ai_question)
+    st.caption(tr("AI ответит на этот вопрос, используя только отмеченные вами материалы. Перед отправкой вопрос можно изменить"))
+    if st.button(tr("Предложить вопрос по выбранным материалам"), key="intelligence_suggest_question", disabled=not chosen):
+        st.session_state["intelligence_question_suggestion"] = {
+            "text": _suggest_question(question, chosen), "key": cached["key"], "selected": set(selected)}
+    suggestion = st.session_state.get("intelligence_question_suggestion")
+    if suggestion:
+        st.caption(tr("Предложенный вопрос"))
+        st.text(suggestion["text"])
+        too_long = len(suggestion["text"]) > MAX_REQUEST
+        if too_long:
+            st.warning(tr("Предложенный вопрос: {size} символов, максимум {limit}. Сократите поисковый запрос или задайте вопрос вручную.",
+                          size=len(suggestion["text"]), limit=MAX_REQUEST))
+        st.button(tr("Заменить вопрос предложенным"), key="intelligence_apply_question", disabled=too_long,
+                  on_click=_apply_suggested_question, args=(root,))
     if st.button(tr("Сформировать AI-ответ"), key="intelligence_answer", disabled=not access.can_modify() or not chosen or not ai_question.strip()):
         stage = "access"
         try:
             _check_access()
             with st.spinner(tr("Ищу информацию и формирую ответ…")):
                 stage = "preparation"
-                if not current or cached["key"] != _search_key(root, question, scope, top_k):
+                if not current or cached["key"] != _search_key(root, question, scope, top_k, hybrid):
                     raise ConsultationError("preparation", "stale_selection")
                 selected_evidence(chosen)
                 stage = "llm"

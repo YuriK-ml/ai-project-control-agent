@@ -109,6 +109,7 @@ class JobSafetyTest(unittest.TestCase):
             app.text_area(key="intelligence_question").set_value("Query").run()
             app.button(key="intelligence_local_search").click().run()
             app.checkbox(key="intelligence_material_0").check().run()
+            app.text_area(key="intelligence_ai_question").set_value("Discuss selected rules").run()
             app.button(key="intelligence_answer").click().run()
             self.assertTrue(any("4001" in w.value and "4000" in w.value for w in app.warning))
             self.assertFalse(app.exception,app.exception)

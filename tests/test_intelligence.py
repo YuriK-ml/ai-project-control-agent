@@ -20,6 +20,10 @@ from report_helpers import schedules, report, issue
 import ui_intelligence as ui
 
 
+def material_boxes(app):
+    return [c for c in app.checkbox if (c.key or "").startswith("intelligence_material_")]
+
+
 class IntelligenceTest(unittest.TestCase):
     def setUp(self):
         temporary = tempfile.TemporaryDirectory()
@@ -143,6 +147,7 @@ class IntelligenceTest(unittest.TestCase):
                 app.button(key="intelligence_local_search").click().run()
                 self.assertFalse(app.exception, app.exception)
                 app.checkbox(key="intelligence_material_0").check().run()
+                app.text_area(key="intelligence_ai_question").set_value(app.text_area(key="intelligence_question").value).run()
                 app.button(key="intelligence_answer").click().run()
                 self.assertFalse(app.exception, app.exception)
                 self.assertEqual(rag.call_count, int(scope != "archive"))
@@ -198,6 +203,7 @@ class IntelligenceTest(unittest.TestCase):
             app.text_area(key="intelligence_question").set_value("исполнение").run()
             app.button(key="intelligence_local_search").click().run()
             app.checkbox(key="intelligence_material_0").check().run()
+            app.text_area(key="intelligence_ai_question").set_value(app.text_area(key="intelligence_question").value).run()
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception, app.exception)
             model.assert_called_once()
@@ -331,6 +337,7 @@ class IntelligenceTest(unittest.TestCase):
             model.assert_not_called()
             self.assertTrue(app.button(key="intelligence_answer").disabled)
             app.checkbox(key="intelligence_material_0").check().run()
+            app.text_area(key="intelligence_ai_question").set_value(app.text_area(key="intelligence_question").value).run()
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception)
             rag.assert_called_once()
@@ -384,14 +391,15 @@ class IntelligenceTest(unittest.TestCase):
             self.assertTrue(app.button(key="intelligence_answer").disabled)
             app.text_area(key="intelligence_question").set_value("matched").run()
             app.button(key="intelligence_local_search").click().run()
-            self.assertEqual(len(app.checkbox), 23)
+            self.assertEqual(len(material_boxes(app)), 23)
             self.assertTrue(app.button(key="intelligence_answer").disabled)
             app.checkbox(key="intelligence_material_0").check().run()
             app.checkbox(key="intelligence_material_1").check().run()
             app.checkbox(key="intelligence_material_3").check().run()
             app.number_input(key="intelligence_archive_page").set_value(2).run()
-            self.assertEqual(len(app.checkbox), 8)
+            self.assertEqual(len(material_boxes(app)), 8)
             app.checkbox(key="intelligence_material_23").check().run()
+            app.text_area(key="intelligence_ai_question").set_value(app.text_area(key="intelligence_question").value).run()
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception, app.exception)
             model.assert_called_once()
@@ -399,7 +407,7 @@ class IntelligenceTest(unittest.TestCase):
             self.assertEqual(len(sent), 4)
             self.assertEqual(sent[:2], rules[:2])
             self.assertEqual([m["issue_index"] for m in sent[2:]], [0, 20])
-            rag.assert_called_once_with(self.root, "matched", top_k=5)
+            rag.assert_called_once_with(self.root, "matched", top_k=10, hybrid=True)
             self.assertEqual(app.session_state["intelligence_requests"], 1)
             app.text_area(key="intelligence_question").set_value("Changed").run()
             self.assertTrue(app.button(key="intelligence_answer").disabled)
@@ -418,6 +426,7 @@ class IntelligenceTest(unittest.TestCase):
             app.button(key="intelligence_local_search").click().run()
             self.assertIn(fact, [text.value for text in app.text])
             app.checkbox(key="intelligence_material_0").check().run()
+            app.text_area(key="intelligence_ai_question").set_value(app.text_area(key="intelligence_question").value).run()
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception)
             self.assertTrue(app.warning)
@@ -433,7 +442,7 @@ class IntelligenceTest(unittest.TestCase):
             self.assertFalse(app.tabs[0].info)
             app.text_area(key="intelligence_question").set_value("matched").run()
             app.button(key="intelligence_local_search").click().run()
-            self.assertEqual(len(app.checkbox), 2)
+            self.assertEqual(len(material_boxes(app)), 2)
             self.assertTrue(all(not expander.checkbox for expander in app.expander))
             captions = [caption.value for caption in app.caption]
             self.assertIn("Анализ от 02.01.2026", captions)
@@ -467,6 +476,7 @@ class IntelligenceTest(unittest.TestCase):
             app.text_area(key="intelligence_question").set_value("First question").run()
             app.button(key="intelligence_local_search").click().run()
             app.checkbox(key="intelligence_material_0").check().run()
+            app.text_area(key="intelligence_ai_question").set_value(app.text_area(key="intelligence_question").value).run()
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception)
             self.assertIn("answered_at", app.session_state["intelligence_chat"][0])
@@ -533,7 +543,7 @@ class IntelligenceTest(unittest.TestCase):
             app.checkbox(key="intelligence_material_0").uncheck().run()
             self.assertFalse(app.exception, app.exception)
             app.button(key="intelligence_local_search").click().run()
-            self.assertTrue(all(not checkbox.value for checkbox in app.checkbox))
+            self.assertTrue(all(not checkbox.value for checkbox in material_boxes(app)))
             model.assert_not_called()
 
     def test_ai_question_edit_preserves_selection_and_only_ai_field_is_submitted(self):
@@ -545,14 +555,14 @@ class IntelligenceTest(unittest.TestCase):
             app = AppTest.from_string(f"from pathlib import Path\nimport ui_intelligence as ui\nui.render_intelligence(Path({str(self.root)!r}))").run()
             app.text_area(key="intelligence_question").set_value("Find schedule rules").run()
             app.button(key="intelligence_local_search").click().run()
-            self.assertEqual(app.text_area(key="intelligence_ai_question").value, "Find schedule rules")
+            self.assertEqual(app.text_area(key="intelligence_ai_question").value, "")
             app.checkbox(key="intelligence_material_0").check()
             app.checkbox(key="intelligence_material_1").check().run()
             cached = app.session_state["intelligence_search_results"]
             app.text_area(key="intelligence_ai_question").set_value("Who must approve the schedule?").run()
             self.assertEqual(app.session_state["intelligence_search_results"], cached)
             self.assertEqual(app.session_state["intelligence_selected_materials"], {"0", "1"})
-            self.assertTrue(all(checkbox.value for checkbox in app.checkbox))
+            self.assertTrue(all(checkbox.value for checkbox in material_boxes(app)))
             app.button(key="intelligence_answer").click().run()
             self.assertFalse(app.exception, app.exception)
             self.assertEqual(model.call_args.args[0], "Who must approve the schedule?")
@@ -595,7 +605,7 @@ class IntelligenceNavigationTest(unittest.TestCase):
                 self.assertFalse(app.exception, app.exception)
                 self.assertEqual(app.text_area(key="intelligence_question").value, "Search rules")
                 self.assertEqual(app.text_area(key="intelligence_ai_question").value, "Discuss selected rules")
-                self.assertTrue(all(c.value for c in app.checkbox))
+                self.assertTrue(all(c.value for c in material_boxes(app)))
             rag.assert_called_once()
             self.api.assert_not_called()
 
@@ -613,6 +623,7 @@ class IntelligenceNavigationTest(unittest.TestCase):
                 app.radio(key="main_section").set_value(section).run(timeout=20)
             self.assertFalse(app.exception)
             self.assertTrue(app.checkbox(key="intelligence_material_0").value)
+            app.text_area(key="intelligence_ai_question").set_value(app.text_area(key="intelligence_question").value).run()
             app.button(key="intelligence_answer").click().run()
             app.selectbox(key="intelligence_scope").set_value("archive").run()
             app.text_area(key="intelligence_question").set_value("Unsent draft").run()
