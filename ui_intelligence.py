@@ -6,7 +6,7 @@ import logging
 import streamlit as st
 
 import ui_access as access
-from ui_localization import language, tr, display_time
+from ui_localization import language, tr, display_time, regulatory_result_title
 from ui_navigation import navigation_tabs
 from src.intelligence.archive import (archive_rows, search_archive, select_rows, summarize,
                                       archive_page, group_archive_matches)
@@ -139,7 +139,7 @@ def _show_matches(evidence):
         with selection:
             _material_checkbox(position)
         with details:
-            with st.expander(match["source"], expanded=False):
+            with st.expander(regulatory_result_title(int(position) + 1, match["source"], match.get("clause")), expanded=False):
                 if match.get("clause"):
                     st.caption(tr("Нормативный пункт: {clause}", clause=match["clause"]))
                 st.text(match["text"])

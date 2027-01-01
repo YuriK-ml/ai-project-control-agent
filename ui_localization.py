@@ -51,6 +51,8 @@ EN = {
     "Предложенный вопрос: {size} символов, максимум {limit}. Сократите поисковый запрос или задайте вопрос вручную.":
         "Suggested question: {size} characters, maximum {limit}. Shorten the search query or enter a question manually.",
     "Нормативный пункт: {clause}": "Provision: {clause}",
+    "№ {number} — {source}": "No. {number} — {source}",
+    "Пункт {clause}": "Provision {clause}",
     "Индекс несовместим с текущим форматом. Перестройте индекс по проверенным TXT.": "Index incompatible with the current format. Rebuild it from reviewed TXT files.",
     "Индексация не выполнена. Проверьте TXT, зависимости и доступ к OpenAI.": "Indexing failed. Check the TXT files, dependencies and OpenAI access.",
     "В разработке": "Under development", "Анализ от {date}": "Analysis dated {date}",
@@ -324,3 +326,11 @@ def display_time(value):
 
     text = format_moscow_time(value)
     return tr(text).replace(" МСК", " MSK") if language() == "EN" else text
+
+
+def regulatory_result_title(number, source, clause=None):
+    """Shared display label; source names and provision metadata stay untouched."""
+    title = tr("№ {number} — {source}", number=number, source=source)
+    if clause:
+        title += " · " + tr("Пункт {clause}", clause=clause)
+    return title

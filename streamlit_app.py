@@ -19,7 +19,7 @@ from src.agent.scheduler import save_job, delete_job, load_state, run_due, daily
 from src.mail.actions import load_actions, record_decision, approve_and_send, is_editable, check_replaceable
 from src.mail.recipients import load_recipients, save_recipient
 from src.mail.smtp import smtp_settings
-from ui_localization import tr, language, display_time as format_moscow_time
+from ui_localization import tr, language, regulatory_result_title, display_time as format_moscow_time
 from ui_navigation import APP_VERSION, restore_navigation, remember_navigation, navigation_tabs, select_reports
 from ui_rag_history import (bind_rag_state, remember_rag_query, remember_rag_top_k,
                             record_rag_search, render_rag_history)
@@ -77,9 +77,7 @@ def render_knowledge_base(project_root: Path) -> None:
                 if not results:
                     st.info(tr("Фрагменты не найдены."))
                 for number, result in enumerate(results, 1):
-                    label = f"{number}. {result['source']}"
-                    if result.get("clause"):
-                        label += " · " + tr("Нормативный пункт: {clause}", clause=result["clause"])
+                    label = regulatory_result_title(number, result["source"], result.get("clause"))
                     with st.expander(label, expanded=False):
                         st.text(result["text"])
             except ValueError as error:

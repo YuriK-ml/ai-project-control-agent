@@ -332,7 +332,7 @@ class IntelligenceTest(unittest.TestCase):
             app.text_area(key="intelligence_question").set_value("Question").run()
             app.button(key="intelligence_local_search").click().run()
             self.assertFalse(app.exception)
-            self.assertEqual(app.expander[0].label, "Policy")
+            self.assertEqual(app.expander[0].label, "№ 1 — Policy")
             self.assertIn(rule["text"], [e.value for e in app.text])
             model.assert_not_called()
             self.assertTrue(app.button(key="intelligence_answer").disabled)
